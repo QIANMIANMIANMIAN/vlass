@@ -121,7 +121,7 @@ class BarController(
         detach(activity)
 
         val overlay = GlassBarView(
-            activity, settings, tabs, content
+            activity, settings, tabs, content, bottomGap
         ) { index -> tabs.getOrNull(index)?.host?.performClick() }
 
         val barLoc = IntArray(2)
@@ -133,7 +133,7 @@ class BarController(
 
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            bar.height + bottomGap + dp(activity, 6f)
+            bar.height + bottomGap
         ).apply { gravity = android.view.Gravity.BOTTOM }
 
         decor.addView(overlay, params)

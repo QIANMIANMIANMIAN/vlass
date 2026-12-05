@@ -35,6 +35,7 @@ class GlassBarView(
     private val settings: GlassSettings,
     private val tabs: List<TabInfo>,
     private val contentView: View,
+    private val bottomInsetPx: Int,
     private val onTabSelected: (Int) -> Unit
 ) : View(context) {
 
@@ -124,12 +125,12 @@ class GlassBarView(
         }
     }
 
-    private fun barHeight(): Float = min(dp(settings.heightDp.toFloat()), height - dp(10f)).coerceAtLeast(dp(38f))
+    private fun barHeight(): Float = min(dp(settings.heightDp.toFloat()), height - bottomInsetPx - dp(12f)).coerceAtLeast(dp(38f))
 
     private fun layoutCapsule() {
         val margin = dp(12f)
         val h = barHeight()
-        val bottom = dp(6f)
+        val bottom = bottomInsetPx.toFloat() + dp(6f)
         capsule.set(margin, height - bottom - h, width - margin, height - bottom)
     }
 
