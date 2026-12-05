@@ -1,0 +1,75 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform and build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/vlass.jks" \
+            -alias vlass \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass vlass123456 -keypass vlass123456 \
+            -dname "CN=vlass, OU=module, O=vlass, L=CN, S=CN, C=CN"
+
+      - name: Build release APK
+        env:
+          VLASS_STORE_FILE: ${{ runner.temp }}/vlass.jks
+          VLASS_STORE_PASSWORD: vlass123456
+          VLASS_KEY_ALIAS: vlass
+          VLASS_KEY_PASSWORD: vlass123456
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk out/vlass-1.0.0.apk
+          ls -l out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vlass-apk
+          path: out/vlass-1.0.0.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-build${{ github.run_number }}
+          name: vlass 1.0.0 (build ${{ github.run_number }})
+          body: |
+            OriginOS 官方应用 Liquid Glass 底栏适配。
+            包名 com.mian.glas，适配相册 / 时钟 / 文件管理 / 电话 / 应用商店 / i音乐 / 笔记。
+          files: out/vlass-1.0.0.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
