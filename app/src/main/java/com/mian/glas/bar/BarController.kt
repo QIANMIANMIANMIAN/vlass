@@ -120,16 +120,16 @@ class BarController(
 
         detach(activity)
 
-        val overlay = GlassBarView(
-            activity, settings, tabs, content, bottomGap
-        ) { index -> tabs.getOrNull(index)?.host?.performClick() }
-
         val barLoc = IntArray(2)
         val decorLoc = IntArray(2)
         bar.getLocationOnScreen(barLoc)
         decor.getLocationOnScreen(decorLoc)
         val topInDecor = barLoc[1] - decorLoc[1]
         val bottomGap = (decor.height - (topInDecor + bar.height)).coerceAtLeast(0)
+
+        val overlay = GlassBarView(
+            activity, settings, tabs, content, bottomGap
+        ) { index -> tabs.getOrNull(index)?.host?.performClick() }
 
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
