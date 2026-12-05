@@ -446,17 +446,4 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 && bar.getVisibility() == View.VISIBLE && bar.isShown()
                 && bar.getWidth() > 0 && bar.getHeight() > 0;
     }
-    private Bitmap rasterize(Drawable drawable) {
-        if (drawable == null) return null;
-        try {
-            int size = Math.round(24f * activity.getResources().getDisplayMetrics().density);
-            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            drawable.setBounds(0, 0, size, size);
-            drawable.draw(canvas);
-            return bitmap;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
 }
