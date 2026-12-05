@@ -493,7 +493,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (bar == null || !bar.isAttachedToWindow()) return false;
         if (bar.getVisibility() != View.VISIBLE || !bar.isShown()) return false;
         if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return false;
-        if (bar.getAlpha() <= 0.01f) return false;
         int[] location = new int[2];
         bar.getLocationOnScreen(location);
         int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
