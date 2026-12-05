@@ -28,12 +28,10 @@ jobs:
           SDK="$ANDROID_SDK_ROOT"
           SDKMAN="$SDK/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMAN" --licenses > /dev/null || true
-          "$SDKMAN" "platform-tools" "build-tools;37.0.0" "ndk;29.0.14206865" "cmake;4.1.2"
-          # API 37 只以 37.2 的形式发布，安装成 android-37 供 compileSdk 37 使用
-          curl -sSL -o /tmp/platform-37.zip https://dl.google.com/android/repository/platform-37.2_r02.zip
-          unzip -q /tmp/platform-37.zip -d "$SDK/platforms"
-          if [ -d "$SDK/platforms/android-37.2" ]; then mv "$SDK/platforms/android-37.2" "$SDK/platforms/android-37"; fi
-          cat "$SDK/platforms/android-37/source.properties"
+          yes | "$SDKMAN" "platform-tools" "build-tools;37.0.0" "ndk;29.0.14206865" "cmake;4.1.2" || true
+          echo "--- installed platforms ---"
+          ls "$SDK/platforms" || true
+          for d in "$SDK"/platforms/*; do echo "$d:"; cat "$d/source.properties" 2>/dev/null | head -5; done
 
       - name: Generate signing key
         run: |
