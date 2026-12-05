@@ -160,6 +160,9 @@ class BarController(
                         rebuild(activity)
                         return@safe
                     }
+                    // 宿主可能自己恢复底栏透明度（材质淡入淡出），这里持续压回透明，
+                    // 否则会看到原生底栏叠在玻璃底下。
+                    if (session.bar.alpha != 0f) session.bar.alpha = 0f
                     val tabs = TabFinder.tabs(session.bar, target.minTabs, target.maxTabs)
                     if (tabs.size != session.tabCount) {
                         rebuild(activity)
