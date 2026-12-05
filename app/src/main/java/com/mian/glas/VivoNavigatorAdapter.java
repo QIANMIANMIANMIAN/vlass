@@ -37,6 +37,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private boolean retryArmed;
     private View cachedBar;
     private List<View> tabs = new ArrayList<>();
+    private List<View> allTabs = new ArrayList<>();
     private String[] labels;
     private Bitmap[] icons;
 
@@ -141,13 +142,21 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         View bar = navigation();
         List<View> found = collectTabs(bar);
         if (found.size() >= 2 && found.size() <= 6) {
-            tabs = found;
-        } else if (tabs.isEmpty()) {
-            tabs = found;
+            allTabs = found;
+        } else if (allTabs.isEmpty()) {
+            allTabs = found;
         }
 
+        int hidden = settings == null ? 0 : settings.hiddenMask;
+        List<View> shown = new ArrayList<>();
+        for (int i = 0; i < allTabs.size(); i++) {
+            if ((hidden & (1 << i)) != 0) continue;
+            shown.add(allTabs.get(i));
+        }
+        tabs = shown;
+
         if (tabs.isEmpty()) {
-            labels = app.labels;
+            labels = app.visibleLabels(settings);
             icons = new Bitmap[0];
             ModuleLog.w(TAG, app.key + ": no tabs resolved, falling back to declared labels");
             return;

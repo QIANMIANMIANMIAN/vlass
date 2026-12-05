@@ -110,7 +110,6 @@ import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
-import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -712,7 +711,6 @@ private fun HomeStatusCard(
         insideMargin = androidx.compose.foundation.layout.PaddingValues(0.dp),
         onClick = onClick,
         showIndication = true,
-        pressFeedbackType = PressFeedbackType.Tilt,
     ) {
         Box(Modifier.fillMaxSize()) {
             HomeStatusCheckIcon(
@@ -762,7 +760,6 @@ private fun HomeStatCard(
         insideMargin = androidx.compose.foundation.layout.PaddingValues(16.dp),
         onClick = onClick,
         showIndication = true,
-        pressFeedbackType = PressFeedbackType.Tilt,
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),

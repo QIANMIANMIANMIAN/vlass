@@ -290,43 +290,43 @@ public final class TargetApp {
         "vivo_gallery", "com.vivo.gallery", "相册",
         new String[]{"com.android.gallery3d.vivo.GalleryTabActivity"},
         new String[]{"照片", "相册", "探索", "我的"}, new int[]{0, 1, 2, 3},
-        new String[0], new int[0], false
+        new String[]{"照片", "相册", "探索", "我的"}, new int[]{0, 1, 2, 3}, false
     );
     public static final TargetApp VIVO_CLOCK = new TargetApp(
         "vivo_clock", "com.android.BBKClock", "时钟",
         new String[]{"com.android.BBKClock.Timer"},
         new String[]{"闹钟", "世界时钟", "秒表", "计时器"}, new int[]{0, 1, 2, 3},
-        new String[0], new int[0], false
+        new String[]{"闹钟", "世界时钟", "秒表", "计时器"}, new int[]{0, 1, 2, 3}, false
     );
     public static final TargetApp VIVO_FILE_MANAGER = new TargetApp(
         "vivo_file_manager", "com.android.filemanager", "文件管理",
         new String[]{"com.android.filemanager.FileManagerActivity"},
         new String[]{"最近", "文件", "云盘"}, new int[]{0, 1, 2},
-        new String[0], new int[0], false
+        new String[]{"最近", "文件", "云盘"}, new int[]{0, 1, 2}, false
     );
     public static final TargetApp VIVO_CONTACTS = new TargetApp(
         "vivo_contacts", "com.android.contacts", "电话",
         new String[]{"com.android.dialer.BBKTwelveKeyDialer"},
         new String[]{"电话", "联系人"}, new int[]{0, 1},
-        new String[0], new int[0], false
+        new String[]{"电话", "联系人"}, new int[]{0, 1}, false
     );
     public static final TargetApp VIVO_APP_STORE = new TargetApp(
         "vivo_app_store", "com.bbk.appstore", "应用商店",
         new String[]{"com.bbk.appstore.ui.AppStoreTabActivity"},
         new String[]{"推荐", "游戏", "应用", "我的"}, new int[]{0, 1, 2, 3},
-        new String[0], new int[0], false
+        new String[]{"推荐", "游戏", "应用", "我的"}, new int[]{0, 1, 2, 3}, false
     );
     public static final TargetApp VIVO_MUSIC = new TargetApp(
         "vivo_music", "com.android.bbkmusic", "i 音乐",
         new String[]{"com.android.bbkmusic.MusicMainActivity"},
         new String[]{"推荐", "歌单", "我的"}, new int[]{0, 1, 2},
-        new String[0], new int[0], false
+        new String[]{"推荐", "歌单", "我的"}, new int[]{0, 1, 2}, false
     );
     public static final TargetApp VIVO_NOTES = new TargetApp(
         "vivo_notes", "com.android.notes", "笔记",
         new String[]{"com.android.notes.Notes"},
         new String[]{"笔记", "待办"}, new int[]{0, 1},
-        new String[0], new int[0], false
+        new String[]{"笔记", "待办"}, new int[]{0, 1}, false
     );
 
     private static final List<TargetApp> VIVO_APPS = Collections.unmodifiableList(Arrays.asList(
