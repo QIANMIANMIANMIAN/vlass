@@ -2,6 +2,8 @@ package com.mian.glas;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Bundle;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -18,7 +20,7 @@ public final class TargetAppHookSettingsReader {
         // Always reload the module-owned snapshot. The old process-wide cache returned the first value
         // for the lifetime of the target process, so a correctly delivered ContentObserver event
         // still reapplied stale settings until the host was force-stopped.
-        TargetAppSettings latest = readXposed(app);
+        TargetAppSettings latest = newer(readXposed(app), readProvider(hostContext, app));
         if (latest != null) {
             LAST_KNOWN.put(app.key, latest);
             return latest;
@@ -29,6 +31,31 @@ public final class TargetAppHookSettingsReader {
         // future reload.
         TargetAppSettings fallback = LAST_KNOWN.get(app.key);
         return fallback != null ? fallback : TargetAppSettings.defaults(app);
+    }
+
+    /** 与 Remote Preferences 并行的兜底通道，见 {@link VlassSettingsProvider}。 */
+    private static TargetAppSettings readProvider(Context host, TargetApp app) {
+        if (host == null) return null;
+        try {
+            Bundle bundle = host.getContentResolver().call(
+                    Uri.parse("content://" + VlassSettingsProvider.AUTHORITY),
+                    VlassSettingsProvider.METHOD_APP,
+                    app.key,
+                    null
+            );
+            if (bundle == null) return null;
+            bundle.setClassLoader(TargetAppSettings.class.getClassLoader());
+            return TargetAppSettings.fromBundle(bundle, app);
+        } catch (Throwable error) {
+            ModuleLog.w("vlass", "settings provider unavailable for " + app.key, error);
+            return null;
+        }
+    }
+
+    private static TargetAppSettings newer(TargetAppSettings a, TargetAppSettings b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return b.revision > a.revision ? b : a;
     }
 
     private static TargetAppSettings readXposed(TargetApp app) {

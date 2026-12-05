@@ -3,6 +3,10 @@ package com.mian.glas;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -147,6 +151,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             allTabs = found;
         }
 
+        suppressHostChrome(bar);
         int hidden = settings == null ? 0 : settings.hiddenMask;
         List<View> shown = new ArrayList<>();
         for (int i = 0; i < allTabs.size(); i++) {
@@ -233,6 +238,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         List<View> all = new ArrayList<>(64);
         walk(bar, all);
 
+        // 优先用 OriginOS 自己的页签类，避免把底栏里的按钮/图标当成页签。
+        List<View> typed = new ArrayList<>();
+        for (View view : all) {
+            if (!isTabItem(view)) continue;
+            if (view.getVisibility() != View.VISIBLE || view.getWidth() <= 0 || view.getHeight() <= 0) continue;
+            typed.add(view);
+        }
+        if (typed.size() >= 2) {
+            typed.sort((a, b) -> Integer.compare(left(a), left(b)));
+            return typed;
+        }
+
         Map<String, List<View>> groups = new LinkedHashMap<>();
         for (View view : all) {
             if (view == bar || !view.isClickable() || view.getVisibility() != View.VISIBLE) continue;
@@ -259,6 +276,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         result.addAll(best);
         result.sort((a, b) -> Integer.compare(left(a), left(b)));
         return result;
+    }
+
+    private static boolean isTabItem(View view) {
+        String name = view.getClass().getName();
+        return "com.originui.widget.navigation.navigation.VNavMenuItem".equals(name)
+                || "com.bbk.appstore.ui.tab.TabView".equals(name)
+                || "com.android.notes.widget.navigation.NavigationItemView".equals(name);
     }
 
     private List<View> directChildren(View bar) {
@@ -330,6 +354,98 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return null;
     }
 
+    private Bitmap rasterize(Drawable drawable) {
+        if (drawable == null) return null;
+        try {
+            // 直接复用宿主 Drawable 会改掉它自己的 bounds/alpha，宿主下一帧重绘时就把图标画坏了
+            // （看起来像只截了一帧、被压扁）。这里复制一份再画。
+            Drawable copy = drawable;
+            Drawable.ConstantState state = drawable.getConstantState();
+            if (state != null) {
+                Drawable fresh = state.newDrawable(activity.getResources());
+                if (fresh != null) copy = fresh.mutate();
+            }
+            int size = Math.round(24f * activity.getResources().getDisplayMetrics().density);
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            copy.clearColorFilter();
+            copy.setAlpha(255);
+            copy.setBounds(0, 0, size, size);
+            copy.draw(canvas);
+            // 归一化成纯 alpha 遮罩：颜色交给渲染层 tint，选中时自动变黑，不会再出现灰/黑跳变。
+            Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
+            wash.setColor(Color.WHITE);
+            wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            canvas.drawRect(0, 0, size, size, wash);
+            return bitmap;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 把宿主原底栏连同它的行容器一起透明掉，只留下承载页签的隐藏视图。 */
+    private long lastChromePass;
+
+    private void suppressHostChrome(View bar) {
+        if (bar == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastChromePass < 400L) return;
+        lastChromePass = now;
+        try {
+            if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+            View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+            if (parent != null && parent.getHeight() > 0
+                    && parent.getHeight() <= dp(160f)) {
+                if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+            }
+            if ("vivo_app_store".equals(app.key)) {
+                View tabHost = activity.findViewById(android.R.id.tabhost);
+                if (tabHost != null && tabHost != bar && tabHost.getAlpha() != 0f) tabHost.setAlpha(0f);
+            }
+            hideStorageHint(bar);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 文件管理底栏上方的「已用 xx GB」占据底栏位置，必须一起去掉。 */
+    private void hideStorageHint(View bar) {
+        View decor = decor();
+        if (decor == null) return;
+        int decorHeight = decor.getHeight();
+        if (decorHeight <= 0) return;
+        List<View> all = new ArrayList<>(128);
+        walk(decor, all);
+        int[] location = new int[2];
+        for (View view : all) {
+            if (!(view instanceof TextView) || view == bar) continue;
+            CharSequence text = ((TextView) view).getText();
+            if (text == null || text.length() == 0) continue;
+            String value = text.toString();
+            if (!value.contains("已用") && !value.contains("可用") && !value.contains("剩余")) continue;
+            view.getLocationOnScreen(location);
+            if (location[1] < decorHeight * 0.55f) continue;
+            if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+        }
+    }
+
+    private float dp(float value) {
+        return value * activity.getResources().getDisplayMetrics().density;
+    }
+
+    @Override public SuppressionPlan getSuppressionPlan() {
+        SuppressionPlan plan = new SuppressionPlan();
+        View bar = navigation();
+        // 只把原底栏整体移出屏幕，保留它的测量尺寸与点击链；再配合 alpha=0 消除残留黑线。
+        if (bar != null) plan.offscreen(bar);
+        return plan;
+    }
+
+    @Override public boolean isNavigationVisible() {
+        View bar = navigation();
+        // 宿主进入看大图/全屏页时会自己把底栏藏起来，这里必须跟着藏，否则玻璃会挡在图片上。
+        return bar != null && bar.isAttachedToWindow()
+                && bar.getVisibility() == View.VISIBLE && bar.isShown()
+                && bar.getWidth() > 0 && bar.getHeight() > 0;
+    }
     private Bitmap rasterize(Drawable drawable) {
         if (drawable == null) return null;
         try {

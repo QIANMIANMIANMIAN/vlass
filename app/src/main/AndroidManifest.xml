@@ -48,6 +48,12 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <provider
+            android:name=".VlassSettingsProvider"
+            android:authorities="com.mian.glas.prefs"
+            android:directBootAware="true"
+            android:exported="true" />
+
         <activity
             android:name=".GlobalSettingsActivity"
             android:exported="false" />

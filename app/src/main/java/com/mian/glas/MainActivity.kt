@@ -905,6 +905,16 @@ private fun ModuleSettingsScreen(
                         checked = launcherIconVisible,
                         onCheckedChange = onLauncherIconChange,
                     )
+                    val loggingContext = LocalView.current.context
+                    var loggingEnabled by remember { mutableStateOf(ModuleLog.isEnabled()) }
+                    SwitchPreference(
+                        title = "模块日志",
+                        summary = "开启后底栏挂载、设置读取与图标解析都会写入系统日志，排查问题时用",
+                        checked = loggingEnabled,
+                        onCheckedChange = { enabled ->
+                            if (ModuleLog.setEnabled(loggingContext, enabled)) loggingEnabled = enabled
+                        },
+                    )
                 }
             }
             item {

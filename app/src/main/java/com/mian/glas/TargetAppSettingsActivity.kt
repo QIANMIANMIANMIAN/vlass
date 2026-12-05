@@ -230,19 +230,6 @@ private fun TargetSettingsScreen(
             },
         )
 
-        TargetSection("预览", title)
-        TargetSettingsCard(card) {
-            BarPreview(
-                labels = app.labels.toList(),
-                tabWidth = tabWidth,
-                bottomPadding = bottomPadding,
-                lightAlpha = lightAlpha,
-                darkAlpha = darkAlpha,
-                textSize = textSize,
-                dark = dark,
-            )
-        }
-
         TargetSection("功能", title)
         TargetSettingsCard(card) {
             TargetSwitchRow(
@@ -658,52 +645,6 @@ private fun TargetSettingsCard(_color: Color, content: @Composable ColumnScope.(
     )
 }
 
-
-@Composable
-private fun BarPreview(
-    labels: List<String>,
-    tabWidth: Float,
-    bottomPadding: Float,
-    lightAlpha: Float,
-    darkAlpha: Float,
-    textSize: Float,
-    dark: Boolean,
-) {
-    val alpha = if (dark) darkAlpha else lightAlpha
-    val foreground = if (dark) Color.White else Color(0xFF1A1A1A)
-    val count = labels.size.coerceAtLeast(1)
-    val pillWidth = (tabWidth * count + 8f).dp
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .height(104.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (dark) Color(0xFF2B2B2B) else Color(0xFFEDEDED)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(bottom = bottomPadding.dp)
-                .width(pillWidth)
-                .height(56.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(if (dark) Color.White.copy(alpha = alpha * 0.40f) else Color.White.copy(alpha = alpha))
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            labels.forEach { label ->
-                Text(
-                    text = label,
-                    color = foreground,
-                    fontSize = textSize.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun TargetSwitchRow(
