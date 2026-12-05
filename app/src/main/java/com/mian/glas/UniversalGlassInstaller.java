@@ -3994,6 +3994,19 @@ public final class UniversalGlassInstaller {
             state.lastForcedSettingsReadAtMs = SystemClock.uptimeMillis();
         }
 
+        // OriginOS 官方应用的底栏由宿主自己频繁重建，原地改尺寸时偶尔会留下旧几何。
+        // 这些宿主统一走"移除后重建"，保证宽度/高度/模糊/浓度一定按新值生效。
+        if (app.key.startsWith("vivo_")) {
+            if (latest != null) {
+                ModuleLog.i("vlass", app.key + ": settings revision=" + latest.revision
+                        + " width=" + latest.tabWidthDp + "dp bottom=" + latest.bottomPaddingDp
+                        + "dp blur=" + latest.blurRadiusDp + "dp iconScale=" + latest.iconScale
+                        + " text=" + latest.textSizeSp + "sp hidden=" + latest.hiddenMask);
+            }
+            remove(activity);
+            install(activity, app);
+            return;
+        }
         // setLabels() now rebuilds the navigation model when its count changes, so MOONDROP can
         // apply [设置(1), 我的(2)] in place. Avoid removing/recreating the overlay, which created a
         // short native-bar flash and made a missed observer look like the option did nothing.

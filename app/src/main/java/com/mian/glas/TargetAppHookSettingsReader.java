@@ -63,7 +63,8 @@ public final class TargetAppHookSettingsReader {
                                     : TargetAppSettings.WECHAT_FIRST_TAB_LABEL_CHINESE
                     )
             );
-        } catch (Throwable ignored) {
+        } catch (Throwable error) {
+            ModuleLog.w("vlass", "remote preferences unavailable for " + app.key, error);
             return null;
         }
     }
