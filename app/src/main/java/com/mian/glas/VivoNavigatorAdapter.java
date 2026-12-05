@@ -44,6 +44,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private List<View> allTabs = new ArrayList<>();
     private String[] labels;
     private Bitmap[] icons;
+    private Bitmap[] cachedIcons;
 
     VivoNavigatorAdapter(Activity activity, TargetApp app, TargetAppSettings settings) {
         super(activity, app, settings);
@@ -177,7 +178,14 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 label = i < app.labels.length ? app.labels[i] : "";
             }
             resolvedLabels[i] = label;
-            resolvedIcons[i] = rasterize(iconOf(item));
+            Bitmap raster = rasterize(iconOf(item));
+            if (raster == null && cachedIcons != null && i < cachedIcons.length) {
+                raster = cachedIcons[i];
+            }
+            resolvedIcons[i] = raster;
+        }
+        if (resolvedIcons.length > 0) {
+            cachedIcons = resolvedIcons.clone();
         }
         labels = resolvedLabels;
         icons = resolvedIcons;
@@ -341,8 +349,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     private static Drawable iconOf(View view) {
         if (view instanceof ImageView) {
+            // 宿主常把选中/未选中图标做成两个 ImageView，其中一个被隐藏或 alpha=0；
+            // 取到那个就会画出空白图标（看起来像"被吞了"）。
+            if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.01f) return null;
             Drawable drawable = ((ImageView) view).getDrawable();
+            if (drawable != null && drawable.getIntrinsicWidth() > 0) return drawable;
             if (drawable != null) return drawable;
+            return null;
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
@@ -365,7 +378,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 Drawable fresh = state.newDrawable(activity.getResources());
                 if (fresh != null) copy = fresh.mutate();
             }
-            int size = Math.round(24f * activity.getResources().getDisplayMetrics().density);
+            int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
             Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
             copy.clearColorFilter();
@@ -398,11 +411,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     && parent.getHeight() <= dp(160f)) {
                 if (parent.getAlpha() != 0f) parent.setAlpha(0f);
             }
-            if ("vivo_app_store".equals(app.key)) {
-                View tabHost = activity.findViewById(android.R.id.tabhost);
-                if (tabHost != null && tabHost != bar && tabHost.getAlpha() != 0f) tabHost.setAlpha(0f);
-            }
             hideStorageHint(bar);
+            hideLeftoverByIds(bar);
         } catch (Throwable ignored) {}
     }
 
@@ -427,6 +437,44 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
+    /** 文件管理"文件"页底部的空间清理卡片与已用容量提示，按资源名直接摘掉。 */
+    private static final String[] LEFTOVER_IDS = {
+            "space_func", "space_func_end", "space_situation", "storage_info_container",
+            "space_used_title", "space_manager_is_here", "storage_info_tv",
+    };
+
+    private void hideLeftoverByIds(View bar) {
+        View decor = decor();
+        if (decor == null) return;
+        int decorHeight = decor.getHeight();
+        if (decorHeight <= 0) return;
+        for (String name : LEFTOVER_IDS) {
+            int id;
+            try {
+                id = activity.getResources().getIdentifier(name, "id", app.packageName);
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (id == 0) continue;
+            View view = decor.findViewById(id);
+            if (view == null || view == bar || view.getVisibility() == View.GONE) continue;
+            if (isAncestorOf(view, bar)) continue;
+            if (view.getHeight() > decorHeight * 0.45f) continue;
+            view.setVisibility(View.GONE);
+        }
+    }
+
+    private static boolean isAncestorOf(View ancestor, View child) {
+        if (ancestor == null || child == null) return false;
+        android.view.ViewParent parent = child.getParent();
+        while (parent != null) {
+            if (parent == ancestor) return true;
+            if (!(parent instanceof View)) return false;
+            parent = parent.getParent();
+        }
+        return false;
+    }
+
     private float dp(float value) {
         return value * activity.getResources().getDisplayMetrics().density;
     }
@@ -442,8 +490,37 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     @Override public boolean isNavigationVisible() {
         View bar = navigation();
         // 宿主进入看大图/全屏页时会自己把底栏藏起来，这里必须跟着藏，否则玻璃会挡在图片上。
-        return bar != null && bar.isAttachedToWindow()
-                && bar.getVisibility() == View.VISIBLE && bar.isShown()
-                && bar.getWidth() > 0 && bar.getHeight() > 0;
+        if (bar == null || !bar.isAttachedToWindow()) return false;
+        if (bar.getVisibility() != View.VISIBLE || !bar.isShown()) return false;
+        if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return false;
+        if (bar.getAlpha() <= 0.01f) return false;
+        int[] location = new int[2];
+        bar.getLocationOnScreen(location);
+        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
+        // 宿主靠平移动画把底栏推到屏幕外时，visibility 仍然是 VISIBLE。
+        if (location[1] + bar.getHeight() <= 8) return false;
+        if (location[1] >= screenHeight - 8) return false;
+        if ("vivo_gallery".equals(app.key) && fullscreenImageVisible()) return false;
+        return true;
+    }
+
+    /** 相册的大图预览是一个铺满屏幕的图片视图，底栏此时必须让位。 */
+    private boolean fullscreenImageVisible() {
+        View decor = decor();
+        if (decor == null) return false;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
+        List<View> all = new ArrayList<>(256);
+        walk(decor, all);
+        for (View view : all) {
+            if (!view.isShown() || view.getVisibility() != View.VISIBLE) continue;
+            if (view.getWidth() < screenWidth * 0.9f || view.getHeight() < screenHeight * 0.85f) continue;
+            String name = view.getClass().getName().toLowerCase();
+            if (name.contains("photoview") || name.contains("glview") || name.contains("imageviewer")
+                    || name.contains("preview") || name.contains("viewer")) {
+                return true;
+            }
+        }
+        return false;
     }
 }

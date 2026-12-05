@@ -400,7 +400,14 @@ public final class TargetAppSettings {
             if (!context.isDeviceProtectedStorage()) write(context, app, snapshot);
         } catch (Throwable ignored) {
         }
-        if (notifyChanged) GlassSettings.notifyChanged(context);
+        if (notifyChanged) {
+            GlassSettings.notifyChanged(context);
+            try {
+                context.getContentResolver().notifyChange(
+                        android.net.Uri.parse("content://" + VlassSettingsProvider.AUTHORITY), null);
+            } catch (Throwable ignored) {
+            }
+        }
         return ok;
     }
 

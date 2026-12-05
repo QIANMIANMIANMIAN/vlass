@@ -263,7 +263,8 @@ public final class UniversalGlassInstaller {
         }
         FrameLayout uncommittedOverlayWindow = null;
         try {
-            TargetAppSettings appSettings = SETTINGS_CACHE.get(activity);
+            TargetAppSettings appSettings = app.key.startsWith("vivo_")
+                    ? null : SETTINGS_CACHE.get(activity);
             if (appSettings == null) {
                 TargetAppSettings latest = TargetAppHookSettingsReader.load(activity, app);
                 if (latest != null && (appSettings == null
@@ -3437,7 +3438,9 @@ public final class UniversalGlassInstaller {
                     // The registered ContentObserver applies settings immediately. A slow fallback
                     // remains for OEMs that drop cross-process notifications, but remote preference
                     // reads must not run every watchdog tick.
-                    if (now - state.lastForcedSettingsReadAtMs >= FORCED_SETTINGS_FALLBACK_MS) {
+                    long settingsFallbackMs = state.app != null && state.app.key.startsWith("vivo_")
+                            ? 800L : FORCED_SETTINGS_FALLBACK_MS;
+                    if (now - state.lastForcedSettingsReadAtMs >= settingsFallbackMs) {
                         // Advance before reading so a transient transport failure cannot retry I/O
                         // on every following one-second heartbeat.
                         state.lastForcedSettingsReadAtMs = now;
@@ -3457,6 +3460,16 @@ public final class UniversalGlassInstaller {
                                 GlobalRenderSettingsReader.apply(activity, state.nav, true);
                         settingsChanged =
                                 !sameTargetSettings(previousSettings, state.appSettings);
+                        if (settingsChanged && state.app != null
+                                && state.app.key.startsWith("vivo_")) {
+                            // OriginOS 宿主原地改几何经常被自己的布局缓存吃掉，统一拆重建。
+                            SETTINGS_CACHE.put(activity, state.appSettings);
+                            final TargetApp changedApp = state.app;
+                            remove(activity);
+                            activity.getWindow().getDecorView().postDelayed(
+                                    () -> install(activity, changedApp), 40L);
+                            return;
+                        }
                     }
 
                     boolean rootLost = state.primaryRoot != null

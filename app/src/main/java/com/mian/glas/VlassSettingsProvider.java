@@ -22,12 +22,31 @@ public final class VlassSettingsProvider extends ContentProvider {
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (!METHOD_APP.equals(method) || arg == null) return null;
-        if (!isKnownHost(getCallingPackage())) return null;
+        if (!isKnownCaller()) return null;
         TargetApp app = TargetApp.fromKey(arg);
         if (app == null) return null;
-        Bundle bundle = TargetAppSettings.loadLocal(getContext(), app).toBundle();
-        bundle.putLong("revision", TargetAppSettings.loadLocal(getContext(), app).revision);
+        TargetAppSettings settings = TargetAppSettings.loadLocal(getContext(), app);
+        Bundle bundle = settings.toBundle();
+        bundle.putLong("revision", settings.revision);
         return bundle;
+    }
+
+    /** getCallingPackage() 在少数系统上为 null，用调用方 uid 反查包名再判断一次。 */
+    private boolean isKnownCaller() {
+        String pkg = getCallingPackage();
+        if (isKnownHost(pkg)) return true;
+        try {
+            int uid = android.os.Binder.getCallingUid();
+            if (uid == android.os.Process.myUid()) return true;
+            String[] packages = getContext().getPackageManager().getPackagesForUid(uid);
+            if (packages != null) {
+                for (String candidate : packages) {
+                    if (isKnownHost(candidate)) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static boolean isKnownHost(String pkg) {
