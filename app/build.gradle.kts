@@ -19,7 +19,7 @@ val hasSigning = storeFileEnv != null && storePasswordEnv != null && keyAliasEnv
 
 android {
     namespace = "com.mian.glas"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.mian.glas"
