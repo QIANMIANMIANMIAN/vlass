@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -32,6 +33,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private static final String VIVO_NOTES_NAV = "com.android.notes.widget.navigation.CustomNavigationView";
     private static final String ANDROID_TAB_WIDGET = "android.widget.TabWidget";
 
+    private static final String TAG = "vlass";
+    private boolean retryArmed;
     private View cachedBar;
     private List<View> tabs = new ArrayList<>();
     private String[] labels;
@@ -40,6 +43,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     VivoNavigatorAdapter(Activity activity, TargetApp app, TargetAppSettings settings) {
         super(activity, app, settings);
         cachedBar = resolveBar();
+        ModuleLog.i(TAG, app.key + ": bar=" + (cachedBar == null ? "null" : cachedBar.getClass().getName()));
+        if (cachedBar == null) armRetry();
         refresh();
     }
 
@@ -56,16 +61,72 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     private View resolveBar() {
-        String className = barClass();
-        if (className != null) {
-            View exact = findExactClass(className);
-            if (exact != null) return exact;
+        View found = null;
+        switch (app.key) {
+            case "vivo_gallery":
+                found = findExactClass(VIVO_GALLERY_BAR);
+                break;
+            case "vivo_clock":
+            case "vivo_file_manager":
+            case "vivo_contacts":
+                found = findExactClass(VIVO_NAV);
+                break;
+            case "vivo_app_store":
+                found = findExactClass(ANDROID_TAB_WIDGET);
+                if (found == null) found = findId("tabs");
+                break;
+            case "vivo_notes":
+                found = findExactClass(VIVO_NOTES_NAV);
+                if (found == null) found = findId("navigation");
+                break;
+            case "vivo_music":
+                found = findId("bottom_tab_layout_outer");
+                break;
+            default:
+                break;
         }
-        if ("vivo_music".equals(app.key)) {
-            return findId("bottom_tab_layout_outer", "bottom_tab_layout");
+        if (found == null) {
+            // OriginOS 部分版本把底栏换成通用容器，按 id 兜底一次。
+            found = findId("bottom_tab_layout_outer", "bottom_navigation", "bottom_tab_layout");
         }
-        // 音乐与部分 ROM 版本会用通用容器承载底栏，最后按 id 兜底一次。
-        return findId("bottom_tab_layout_outer", "bottom_navigation", "bottom_tab_layout");
+        return found;
+    }
+
+    /**
+     * OriginOS 的底栏通常在首次 onResume 之后才挂到窗口上。安装器第一次拿不到根视图时，
+     * 这里挂一个一次性的 preDraw 监听：底栏一出现就重新触发安装，避免"模块生效但没有界面"。
+     */
+    private void armRetry() {
+        if (retryArmed) return;
+        final View decor = decor();
+        if (decor == null) return;
+        retryArmed = true;
+        final ViewTreeObserver observer = decor.getViewTreeObserver();
+        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            private int attempts = 0;
+            @Override public boolean onPreDraw() {
+                attempts++;
+                boolean ready = resolveBar() != null;
+                if (!ready && attempts < 180) return true;
+                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                retryArmed = false;
+                if (ready) {
+                    ModuleLog.i(TAG, app.key + ": bottom bar appeared after " + attempts + " frames, reinstalling");
+                    decor.post(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                UniversalGlassInstaller.install(activity, app);
+                            } catch (Throwable error) {
+                                ModuleLog.e(TAG, app.key + ": reinstall failed", error);
+                            }
+                        }
+                    });
+                } else {
+                    ModuleLog.w(TAG, app.key + ": bottom bar not found in " + attempts + " frames");
+                }
+                return true;
+            }
+        });
     }
 
     private View navigation() {
@@ -88,8 +149,10 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (tabs.isEmpty()) {
             labels = app.labels;
             icons = new Bitmap[0];
+            ModuleLog.w(TAG, app.key + ": no tabs resolved, falling back to declared labels");
             return;
         }
+        ModuleLog.i(TAG, app.key + ": tabs=" + tabs.size());
 
         String[] resolvedLabels = new String[tabs.size()];
         Bitmap[] resolvedIcons = new Bitmap[tabs.size()];

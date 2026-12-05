@@ -296,28 +296,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                val allApps = listOf(
-                    AppEntry(
-                        coolapkInfo.label,
-                        "com.coolapk.market",
-                        coolapkInfo.icon,
-                        "酷",
-                        Color(0xFF4BAE4F),
-                        coolapkInfo.installed,
-                        coolapk.enabled,
-                        openCoolapk,
-                    ),
-                    AppEntry(
-                        appleMusicInfo.label,
-                        "com.apple.android.music",
-                        appleMusicInfo.icon,
-                        "♪",
-                        Color(0xFFFA3757),
-                        appleMusicInfo.installed,
-                        appleMusicEnabled,
-                        { pageStack.push("apple_music") },
-                    ),
-                ) + targetEntries
+                val allApps: List<AppEntry> = targetEntries
                 val miPackages = remember {
                     TargetApp.miSystemApps().map { it.packageName }.toSet()
                 }
@@ -1190,36 +1169,9 @@ private fun ModuleConfigScreen(
                     installedApps.forEach { app ->
                         MiuixAppPreference(app)
                     }
-                    ArrowPreference(
-                        title = stringResource(R.string.mi_apps),
-                        summary = stringResource(R.string.mi_apps_summary, installedMiCount, miApps.size),
-                        onClick = onOpenMiApps,
-                        startAction = {
-                            MiuixPreferenceIcon {
-                                MiAppsIcon(foreground, Modifier.size(22.dp))
-                            }
-                        },
-                    )
                 }
             }
 
-            if (missingCount > 0) {
-                item { MiuixSectionTitle(stringResource(R.string.section_other)) }
-                item {
-                    MiuixCard {
-                        ArrowPreference(
-                            title = stringResource(R.string.missing_apps),
-                            summary = stringResource(R.string.missing_apps_summary, missingCount),
-                            onClick = onOpenMissingApps,
-                            startAction = {
-                                MiuixPreferenceIcon {
-                                    MissingIcon(foreground, Modifier.size(22.dp))
-                                }
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
 }
