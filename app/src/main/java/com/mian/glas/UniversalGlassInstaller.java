@@ -149,6 +149,17 @@ public final class UniversalGlassInstaller {
 
     private UniversalGlassInstaller() {}
 
+    /** 该 Activity 上是否已经挂载了玻璃底栏（避免重复安装造成闪烁与白底）。 */
+    public static boolean isMounted(Activity activity) {
+        State state = getState(activity);
+        if (state == null || state.nav == null) return false;
+        try {
+            return state.nav.isAttachedToWindow() && state.nav.getParent() != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static State getState(Activity activity) {
         if (activity == null) return null;
         WeakReference<State> reference = STATES.get(activity);

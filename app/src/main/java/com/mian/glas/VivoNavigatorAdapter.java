@@ -39,6 +39,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     private static final String TAG = "vlass";
     private boolean retryArmed;
+    private int lastLoggedCount = -1;
     private View cachedBar;
     private List<View> tabs = new ArrayList<>();
     private List<View> allTabs = new ArrayList<>();
@@ -113,15 +114,31 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         final View decor = decor();
         if (decor == null) return;
         retryArmed = true;
-        final ViewTreeObserver observer = decor.getViewTreeObserver();
+        ViewTreeObserver observer = decor.getViewTreeObserver();
         observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             private int attempts = 0;
+            private boolean done;
+            private ViewTreeObserver attachedTo;
+
+            private void detach() {
+                if (done) return;
+                done = true;
+                // decor 重新 attach 时 ViewTreeObserver 会被换掉，只从捕获的那个 observer 上移除
+                // 是无效的，监听会一直活到进程结束（日志里那个 388 帧就是这么来的）。
+                ViewTreeObserver live = attachedTo != null && attachedTo.isAlive()
+                        ? attachedTo : decor.getViewTreeObserver();
+                if (live.isAlive()) live.removeOnPreDrawListener(this);
+                retryArmed = false;
+            }
+
             @Override public boolean onPreDraw() {
                 attempts++;
+                attachedTo = decor.getViewTreeObserver();
                 boolean ready = resolveBar() != null;
-                if (!ready && attempts < 180) return true;
-                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
-                retryArmed = false;
+                boolean mounted = UniversalGlassInstaller.isMounted(activity);
+                if (ready && mounted) { detach(); return true; }
+                if (!ready && attempts < 240) return true;
+                detach();
                 if (ready) {
                     ModuleLog.i(TAG, app.key + ": bottom bar appeared after " + attempts + " frames, reinstalling");
                     decor.post(new Runnable() {
@@ -226,12 +243,23 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         tabs = shown;
 
         if (tabs.isEmpty()) {
+            // 底栏已经找到但还没完成 measure（启动那几帧），先沿用上一轮结果，
+            // 不要立刻退回静态文案，否则图标会闪成合成图。
+            boolean barMeasured = bar != null && bar.isAttachedToWindow()
+                    && bar.getWidth() > 0 && bar.getHeight() > 0;
+            if (!barMeasured && labels != null) return;
             labels = app.visibleLabels(settings);
             icons = new Bitmap[0];
-            ModuleLog.w(TAG, app.key + ": no tabs resolved, falling back to declared labels");
+            if (lastLoggedCount != 0) {
+                lastLoggedCount = 0;
+                ModuleLog.w(TAG, app.key + ": no tabs resolved, falling back to declared labels");
+            }
             return;
         }
-        ModuleLog.i(TAG, app.key + ": tabs=" + tabs.size());
+        if (lastLoggedCount != tabs.size()) {
+            lastLoggedCount = tabs.size();
+            ModuleLog.i(TAG, app.key + ": tabs=" + tabs.size());
+        }
 
         String[] resolvedLabels = new String[tabs.size()];
         Bitmap[] resolvedIcons = new Bitmap[tabs.size()];
