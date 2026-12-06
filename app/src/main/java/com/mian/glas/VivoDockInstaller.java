@@ -181,6 +181,34 @@ final class VivoDockInstaller {
         return null;
     }
 
+    /**
+     * TargetAppSettings（per-app 存储）→ GlassSettings（渲染参数）。
+     *
+     * Dock 只用得到其中几项：themeMode / blurRadiusDp / lightAlpha / darkAlpha。
+     * 其余（tab 宽、文字大小、post 按钮等）与 Dock 无关，填中性值即可，
+     * 但必须走这个映射，不能直接把 TargetAppSettings 交给渲染层 —— 两者是不同类型。
+     */
+    private static GlassSettings toGlassSettings(TargetAppSettings perApp) {
+        if (perApp == null) return GlassSettings.defaults();
+        return new GlassSettings(
+                perApp.revision,
+                perApp.enabled,
+                perApp.themeMode,
+                perApp.tabWidthDp,
+                perApp.bottomPaddingDp,
+                perApp.blurRadiusDp,
+                perApp.lightAlpha,
+                perApp.darkAlpha,
+                perApp.iconScale,
+                perApp.textSizeSp,
+                perApp.iconOnly,
+                false,      // Dock 没有 post 按钮
+                false,      // 不使用自定义强调色
+                perApp.customPostColor,
+                false       // Dock 没有栏目
+        );
+    }
+
     /** 判断这个容器是不是 Hotseat（含子类）。 */
     private static boolean isHotseatLike(View view) {
         return view != null && matchesClass(view.getClass(), HOTSEAT_CLASS);
@@ -296,7 +324,7 @@ final class VivoDockInstaller {
             glass.setBackdropSourceView(decor);
             glass.setBackdropCaptureEnabled(true);
             glass.setNativeBlurEnabled(false);
-            glass.applySettings(settings);
+            glass.applySettings(toGlassSettings(settings));
             glass.syncGeometry(plate);
 
             // 宿主底板压制：把它的圆角垫子清空（保留 View 本身，别动可见性，
@@ -309,7 +337,7 @@ final class VivoDockInstaller {
         void applySettings(TargetAppSettings next) {
             if (next == null || destroyed) return;
             settings = next;
-            if (glass != null) glass.applySettings(next);
+            if (glass != null) glass.applySettings(toGlassSettings(next));
         }
 
         /** 每帧之前：跟随垫子的几何 + 持续压制宿主底板。 */
