@@ -643,8 +643,9 @@ final class VivoDockInstaller {
             glassDrawable.setIcons(rendered, rects);
             glassDrawable.setSolidIcons(solids);
             updateFilledState();
-            // 注意：暂时不 suppressHostIcons。1.0.40 清了宿主图标又画偏，
-            // 结果整排 Dock 图标一起消失。等位置验证正确后再打开。
+            // 单色效果必须盖掉宿主原来的彩色图标；1.0.40 消失是因为浅色玻璃上画白剪影，
+            // 看起来"空了"。1.0.41 起改成深色玻璃 + 白色描边，这里恢复抑制。
+            suppressHostIcons(icons);
             lastIconCount = icons.size();
             ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
                     + " first=" + rects.get(0)[0] + "," + rects.get(0)[1]
