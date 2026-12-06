@@ -1,6 +1,7 @@
 package com.mian.glas;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
