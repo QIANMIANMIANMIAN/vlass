@@ -6,14 +6,8 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,8 +103,8 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
      * 由 VivoDockInstaller 在布局稳定后抓取并下发；null 表示还没抓到。
      */
     private val dockIconsState = mutableStateOf<List<ImageBitmap>>(emptyList())
-    /** 图标单色着色：浅色壁纸用黑、深色壁纸用白，由调用方按当前主题决定。 */
-    private val iconTintState = mutableStateOf(android.graphics.Color.BLACK)
+    /** 每个图标在玻璃视图坐标系里的位置 [left, top, side]（px）。 */
+    private val dockIconBoundsState = mutableStateOf<List<IntArray>>(emptyList())
 
     // ---- 取景：复用底栏那套 BitmapBackdropManager（同 package） ----
     private val backdropManagerDelegate = lazy(LazyThreadSafetyMode.NONE) {
@@ -158,7 +152,7 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
                         settings = settings,
                         cornerRadiusDp = cornerRadiusDpState.floatValue,
                         dockIcons = dockIconsState.value,
-                        iconTint = iconTintState.value,
+                        iconBounds = dockIconBoundsState.value,
                     )
                 }
             }
@@ -199,10 +193,13 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
     }
 
     /**
-     * 下发 Dock 图标位图（单色剪影，已由 MonochromeIconInk 处理好）。
-     * 空列表表示没有图标层，只画玻璃。
+     * 下发 Dock 图标位图 + 每个图标的真实位置（相对本视图的 px）。
+     *
+     * 图标位图已经由 HyperGlassIconMask 处理成 **mask.c 原版灰度**，
+     * 这里不再做任何染色/着色，原样铺上去即可。
+     * bounds 来自宿主 View 的 getLocationOnScreen，保证与宿主图标精确对齐。
      */
-    fun setDockIcons(icons: List<Bitmap?>?, tintColor: Int) {
+    fun setDockIcons(icons: List<Bitmap?>?, bounds: List<IntArray>) {
         val next = icons
             ?.filterNotNull()
             ?.mapNotNull { bmp ->
@@ -215,11 +212,9 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
                 if (next[i] !== dockIconsState.value[i]) { changed = true; break }
             }
         }
-        if (iconTintState.value != tintColor) {
-            iconTintState.value = tintColor
-            changed = true
-        }
+        if (dockIconBoundsState.value.size != bounds.size) changed = true
         if (!changed) return
+        dockIconBoundsState.value = bounds
         dockIconsState.value = next
         composeView.invalidate()
         invalidate()
@@ -355,7 +350,7 @@ private fun DockGlassSurface(
     settings: GlassSettings,
     cornerRadiusDp: Float,
     dockIcons: List<ImageBitmap>,
-    iconTint: Int,
+    iconBounds: List<IntArray>,
 ) {
     val backdrop = rememberLayerBackdrop()
     val dark = when (settings.themeMode) {
@@ -410,30 +405,25 @@ private fun DockGlassSurface(
                     },
                 ),
         )
-        // 单色图标层：等距铺在玻璃之上，与 Dock 的实际图标位置对齐。
-        // 图标位图已经是"纯形状"，这里只负责摆放和轻微投影（让它从玻璃上"浮"起来）。
-        if (dockIcons.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                dockIcons.forEach { bmp ->
+        // 单色图标层：按宿主图标的**真实坐标**逐个摆放（不是等距铺）。
+        // bounds 里是 [left, top, side]（px，相对本视图），直接换算成 dp 偏移。
+        if (dockIcons.isNotEmpty() && iconBounds.size >= dockIcons.size) {
+            val density = androidx.compose.ui.platform.LocalDensity.current.density
+            Box(modifier = Modifier.fillMaxSize()) {
+                dockIcons.forEachIndexed { index, bmp ->
+                    val b = iconBounds.getOrNull(index) ?: return@forEachIndexed
+                    if (b.size < 3 || b[2] <= 0) return@forEachIndexed
+                    val leftDp = (b[0] / density).dp
+                    val topDp = (b[1] / density).dp
+                    val sideDp = (b[2] / density).dp
                     Image(
                         bitmap = bmp,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(48.dp)
-                            .graphicsLayer {
-                                // 单色剪影在玻璃上需要一点微光才不是死板的一块黑
-                                shadowElevation = 0f
-                                alpha = 0.92f
-                            },
+                            .offset(x = leftDp, y = topDp)
+                            .size(width = sideDp, height = sideDp)
+                            .graphicsLayer { alpha = 0.92f },
                         contentScale = ContentScale.Fit,
-                        colorFilter = ColorFilter.tint(Color(iconTint)),
                     )
                 }
             }

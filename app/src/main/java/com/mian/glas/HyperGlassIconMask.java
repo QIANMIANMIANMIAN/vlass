@@ -31,6 +31,19 @@ final class HyperGlassIconMask {
 
     private HyperGlassIconMask() {}
 
+    /**
+     * 输出模式。
+     *
+     *  - GRAYSCALE：**mask.c 原版行为** —— p[0]=p[1]=p[2]=value，单通道灰度。
+     *               这是 HyperGlass 真机上的样子，不染色。
+     *  - TINT     ：我自己加的改编 —— 用 tint 的颜色乘以 value。
+     *               用于"跟随壁纸深浅"（深色壁纸白剪影 / 浅色壁纸黑剪影）。
+     *
+     * 默认走 GRAYSCALE，保证与 HyperGlass 一致；需要染色时显式传 TINT。
+     */
+    static final int MODE_GRAYSCALE = 0;
+    static final int MODE_TINT = 1;
+
     /** 与原 mask.c 一致的常量 */
     private static final int MIN_SIZE = 24;
     private static final int MAX_SIZE = 512;
@@ -51,7 +64,16 @@ final class HyperGlassIconMask {
      * @param tint  单色颜色（0xFF000000 黑 / 0xFFFFFFFF 白）
      * @return 处理后的新位图（尺寸同 src）；尺寸不合法返回 null
      */
+    /** 原版灰度（与 mask.c 完全一致）。 */
+    static Bitmap apply(Bitmap src) {
+        return apply(src, 0xFFFFFFFF, MODE_GRAYSCALE);
+    }
+
     static Bitmap apply(Bitmap src, int tint) {
+        return apply(src, tint, MODE_TINT);
+    }
+
+    static Bitmap apply(Bitmap src, int tint, int mode) {
         if (src == null) return null;
         final int w = src.getWidth();
         final int h = src.getHeight();
@@ -169,8 +191,10 @@ final class HyperGlassIconMask {
                 int total = a + b;
                 int value = total != 0 ? (a * intensity + b * 255) / total : 0;
 
-                // 写回：RGB 统一染色，A 为覆盖度
-                out[idx] = packTint(tint, value, total);
+                // 写回：GRAYSCALE 走原版（RGB 同一灰度值），TINT 走染色
+                out[idx] = mode == MODE_GRAYSCALE
+                        ? packGrayscale(value, total)
+                        : packTint(tint, value, total);
             }
         }
 
@@ -226,6 +250,17 @@ final class HyperGlassIconMask {
 
     private static int alphaOf(int p) {
         return (p >>> 24) & 255;
+    }
+
+    /**
+     * 原版写回：mask.c 里就是
+     *     p[0]=p[1]=p[2]=value;  p[3]=total;
+     * 即 RGB 三通道都写同一个 value，形成灰度剪影。
+     */
+    private static int packGrayscale(int value, int alpha) {
+        int v = Math.min(255, Math.max(0, value));
+        int a = Math.min(255, Math.max(0, alpha));
+        return (a << 24) | (v << 16) | (v << 8) | v;
     }
 
     /** 按 intensity 与 coverage 生成最终像素。 */

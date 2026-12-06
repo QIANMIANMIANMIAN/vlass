@@ -351,8 +351,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         walk(decor, all);
         int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
         int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        int minHeight = dp(48f);
-        int maxHeight = dp(180f);
+        int minHeight = Math.round(dp(48f));
+        int maxHeight = Math.round(dp(180f));
         int[] location = new int[2];
         View best = null;
         int bestTop = Integer.MIN_VALUE;

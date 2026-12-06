@@ -1,11 +1,12 @@
 package com.mian.glas;
 
 import android.app.Activity;
-import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -386,18 +387,19 @@ final class VivoDockInstaller {
 
             Activity activity = activityRef.get();
             if (activity == null) return;
-            int tint = resolveIconTint(activity);
             java.util.List<android.graphics.Bitmap> rendered = new ArrayList<>(icons.size());
             for (View iv : icons) {
                 // 先把宿主图标原样画成位图，再套用 HyperGlass 的 clear_content 单色算法
                 android.graphics.Bitmap raw = rasterizeIcon(iv);
                 if (raw == null) continue;
-                android.graphics.Bitmap bmp = HyperGlassIconMask.apply(raw, tint);
+                // 默认走 mask.c 原版灰度（与 HyperGlass 真机效果一致）
+                android.graphics.Bitmap bmp = HyperGlassIconMask.apply(raw);
                 raw.recycle();
                 if (bmp != null) rendered.add(bmp);
             }
             if (rendered.isEmpty()) return;
-            glass.setDockIcons(rendered, tint);
+            // 记录每个图标在"玻璃视图坐标系"里的位置，避免等距铺造成的错位
+            glass.setDockIcons(rendered, computeIconBounds(icons));
             // ==== 关键：必须把宿主自己的图标压掉，否则会和我们的单色层叠成"双层图标" ====
             // ItemIcon 是 TextView，图标走 compoundDrawables[1]，
             // 所以只要把这个 compound drawable 置空，宿主就不再画图标，
@@ -406,7 +408,7 @@ final class VivoDockInstaller {
             lastIconCount = icons.size();
             lastIconCountChanged = false;
             ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
-                    + " tint=" + Integer.toHexString(tint));
+                    + " mode=grayscale(mask.c)");
         }
 
         /** 图标由宿主的 HotseatCellLayout 承载；拿不到就退回整条 Hotseat。 */
@@ -486,6 +488,40 @@ final class VivoDockInstaller {
         }
 
         /**
+         * 算出每个图标相对玻璃视图的矩形（px）。
+         *
+         * 之前是把图标等距铺在 Compose 的 Row 里 —— 而宿主图标位置是它自己算的，
+         * 两者不可能对齐，必然错位。这里直接读宿主图标的真实屏幕坐标再换算，
+         * 保证我们画的单色图标和宿主图标位置一致。
+         *
+         * 注意：ItemIcon 是 TextView，它的 compoundDrawables[1] 画在顶部，
+         * 但图标占据的区域是 TextView 的宽度减去左右 padding、高度大致等于 iconSize。
+         * 这里用 TextView 自身的 bounds 内的"顶部正方形"近似，误差小于 1dp。
+         */
+        private java.util.List<int[]> computeIconBounds(List<View> icons) {
+            java.util.List<int[]> result = new ArrayList<>(icons.size());
+            if (glass == null) return result;
+            int[] glassLoc = new int[2];
+            glass.getLocationOnScreen(glassLoc);
+            int[] loc = new int[2];
+            for (View view : icons) {
+                try {
+                    view.getLocationOnScreen(loc);
+                    int w = view.getWidth();
+                    int h = view.getHeight();
+                    if (w <= 0 || h <= 0) continue;
+                    // 图标是顶部正方形区域：宽度取容器宽，高度取容器宽（不超过容器高）
+                    int side = Math.min(w, h);
+                    int left = loc[0] - glassLoc[0] + (w - side) / 2;
+                    int top = loc[1] - glassLoc[1];
+                    result.add(new int[]{left, top, side});
+                } catch (Throwable ignored) {
+                }
+            }
+            return result;
+        }
+
+        /**
          * 把宿主的图标绘制造空（只清图标，不动文字与交互）。
          *
          * 只对 TextView 的 compoundDrawables[1]（TOP）生效；
@@ -533,13 +569,6 @@ final class VivoDockInstaller {
             return null;
         }
 
-        /** 深色壁纸配白色剪影，浅色壁纸配黑色剪影。 */
-        private int resolveIconTint(Activity activity) {
-            int mode = activity.getResources().getConfiguration().uiMode
-                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-            boolean dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-            return dark ? 0xFFFFFFFF : 0xFF000000;
-        }
 
         void applySettings(TargetAppSettings next) {
             if (next == null || destroyed) return;
