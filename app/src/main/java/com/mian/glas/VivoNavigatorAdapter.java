@@ -78,7 +78,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                found = findExactClass(ANDROID_TAB_WIDGET);
+                found = lowestOfClass(ANDROID_TAB_WIDGET);
                 if (found == null) found = findId("tabs");
                 break;
             case "vivo_notes":
@@ -133,6 +133,28 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 return true;
             }
         });
+    }
+
+    /** 同名控件可能有多个（应用商店顶部栏目条也是 TabWidget），取屏幕上最靠下的那个。 */
+    private View lowestOfClass(String className) {
+        View decor = decor();
+        if (decor == null) return null;
+        List<View> all = new ArrayList<>(256);
+        walk(decor, all);
+        int[] location = new int[2];
+        View best = null;
+        int bestTop = Integer.MIN_VALUE;
+        for (View view : all) {
+            if (!className.equals(view.getClass().getName())) continue;
+            if (!view.isAttachedToWindow() || view.getVisibility() != View.VISIBLE) continue;
+            if (view.getWidth() <= 0 || view.getHeight() <= 0) continue;
+            view.getLocationOnScreen(location);
+            if (location[1] > bestTop) {
+                bestTop = location[1];
+                best = view;
+            }
+        }
+        return best;
     }
 
     private View navigation() {
@@ -493,12 +515,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (bar == null || !bar.isAttachedToWindow()) return false;
         if (bar.getVisibility() != View.VISIBLE || !bar.isShown()) return false;
         if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return false;
-        int[] location = new int[2];
-        bar.getLocationOnScreen(location);
-        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
-        // 宿主靠平移动画把底栏推到屏幕外时，visibility 仍然是 VISIBLE。
-        if (location[1] + bar.getHeight() <= 8) return false;
-        if (location[1] >= screenHeight - 8) return false;
+        // 注意：原底栏是被模块自己移出屏幕/透明的，绝不能拿它的位置或 alpha 判断宿主是否隐藏，
+        // 否则每一帧都会判定"宿主已隐藏"，玻璃底栏整体消失。
         if ("vivo_gallery".equals(app.key) && fullscreenImageVisible()) return false;
         return true;
     }
