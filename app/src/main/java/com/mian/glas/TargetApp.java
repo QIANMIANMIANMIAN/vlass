@@ -323,9 +323,32 @@ public final class TargetApp {
         new String[]{"笔记", "待办", "文件夹", "我的"}, new int[]{0, 1, 2, 3}, false
     );
 
+    /**
+     * 系统桌面（Dock 栏玻璃）。
+     *
+     * 和上面六个宿主本质不同：桌面没有“底部导航栏”，它的 Dock 只是一块圆角垫子
+     * （com.bbk.launcher2.ui.hotseat.NinePatchInsideBlurView，id=hotseat_background）。
+     * 所以这个条目只用来把 com.bbk.launcher2 拉进作用域、复用 per-app 设置体系，
+     * 真正的渲染走 VivoDockInstaller，不进 UniversalGlassInstaller 的导航栏管线。
+     *
+     * labels 留空：Dock 没有页签，写占位文案反而会被别处误用。
+     * centerActionLabelIndex = -1，hasPostAction = false。
+     */
+    public static final TargetApp VIVO_LAUNCHER = new TargetApp(
+        "vivo_launcher", "com.bbk.launcher2", "系统桌面",
+        // 桌面主界面在不同 ROM 上有多个入口，全部列出以便 matchesActivity 命中。
+        new String[]{
+            "com.bbk.launcher2.Launcher",
+            "com.bbk.launcher2.launcher.Launcher",
+            "com.bbk.launcher2.ui.Launcher",
+        },
+        new String[0], new int[0],
+        new String[0], new int[0], false, -1
+    );
+
     private static final List<TargetApp> VIVO_APPS = Collections.unmodifiableList(Arrays.asList(
             VIVO_GALLERY, VIVO_CLOCK, VIVO_FILE_MANAGER, VIVO_CONTACTS,
-            VIVO_APP_STORE, VIVO_NOTES
+            VIVO_APP_STORE, VIVO_NOTES, VIVO_LAUNCHER
     ));
 
     private static final List<TargetApp> MI_SYSTEM_APPS = Collections.unmodifiableList(Arrays.asList(
@@ -431,6 +454,11 @@ public final class TargetApp {
         return "pdd".equals(key)
                 && className.startsWith("com.xunmeng.pinduoduo.")
                 && className.contains("MainFrameActivity");
+    }
+
+    /** 这个宿主走 Dock 栏玻璃（不是底部导航栏）。 */
+    public boolean isDockHost() {
+        return this == VIVO_LAUNCHER;
     }
 
     public String[] visibleLabels(TargetAppSettings settings) {

@@ -261,6 +261,11 @@ public final class UniversalGlassInstaller {
     public static void install(Activity activity, TargetApp app) {
         if (!isUsable(activity) || app == null
                 || !matchesActivityInstance(activity, app)) return;
+        if (app.isDockHost()) {
+            // 桌面 Dock 不走导航栏管线（它没有页签模型），转交独立安装器。
+            VivoDockInstaller.install(activity, app);
+            return;
+        }
         boolean douyinInstallGuard = false;
         if (app == TargetApp.DOUYIN) {
             synchronized (DOUYIN_INSTALL_IN_PROGRESS) {
@@ -577,6 +582,7 @@ public final class UniversalGlassInstaller {
     private static boolean matchesActivityInstance(Activity activity, TargetApp app) {
         if (LiquidTabPortAdapter.supports(app)) return activity != null && LiquidTabPortAdapter.matchesActivity(activity, app);
         if (activity == null || app == null) return false;
+        if (app.isDockHost()) return app.packageName.equals(activity.getPackageName());
         if (app.matchesActivity(activity.getClass().getName())) return true;
         if (app == TargetApp.DOUYIN) {
             // Some Douyin builds wrap MainActivity in a package-local subclass. Fall back to any
@@ -4210,6 +4216,15 @@ public final class UniversalGlassInstaller {
             state.lastForcedSettingsReadAtMs = SystemClock.uptimeMillis();
         }
 
+        if (app.isDockHost()) {
+            // Dock 只需要下发新参数（圆角/模糊/浓度），不重建视图，避免桌面壁纸上闪一下。
+            if (latest != null) {
+                ModuleLog.i("vlass", app.key + ": dock settings revision=" + latest.revision
+                        + " blur=" + latest.blurRadiusDp + "dp");
+            }
+            VivoDockInstaller.reloadSettings(activity, app);
+            return;
+        }
         // OriginOS 官方应用的底栏由宿主自己频繁重建，原地改尺寸时偶尔会留下旧几何。
         // 这些宿主统一走"移除后重建"，保证宽度/高度/模糊/浓度一定按新值生效。
         if (app.key.startsWith("vivo_")) {

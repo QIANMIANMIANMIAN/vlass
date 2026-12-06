@@ -138,6 +138,10 @@ public final class UniversalHookEntry {
                 if (!matches(activity, app)) return;
                 GlobalRenderSettingsReader.invalidate();
                 registerObserver(activity, app);
+                if (app != null && app.isDockHost()) {
+                    VivoDockInstaller.install(activity, app);
+                    return;
+                }
                 UniversalGlassInstaller.resume(activity, app);
                 if (app == TargetApp.WECHAT) {
                     LAST_WECHAT_LAUNCHER = new WeakReference<>(activity);
@@ -166,6 +170,10 @@ public final class UniversalHookEntry {
                     // 只认"焦点丢失"这一件事：下拉通知/控制中心、切换任务时系统会给窗口压暗，
                     // 这时的像素不是页面真实内容，抓到就是一片灰。窗口压暗期间冻结取景。
                     UniversalGlassInstaller.freezeBackdrop(activity);
+                    return;
+                }
+                if (app != null && app.isDockHost()) {
+                    VivoDockInstaller.install(activity, app);
                     return;
                 }
                 installLater(activity, app, 0L, 72L, 240L);
@@ -497,6 +505,28 @@ public final class UniversalHookEntry {
                 hookViewClass(lpparam, app,
                         "com.android.notes.widget.navigation.CustomNavigationView",
                         "onAttachedToWindow", "onLayout");
+                break;
+            case "vivo_launcher":
+                // ==== 系统桌面 Dock 栏（不是底部导航栏）====
+                // 只挂宿主自己的布局回调来驱动安装，不额外起任何计时器：
+                // 桌面是常驻高敏感进程，任何轮询都会变成待机耗电和掉帧。
+                hookViewClass(lpparam, app,
+                        "com.bbk.launcher2.ui.hotseat.Hotseat",
+                        "onAttachedToWindow", "onLayout", "onSizeChanged");
+                // 垫子自身尺寸/圆角变化时也要跟随（拖拽、分屏、横竖屏切换）。
+                hookViewClass(lpparam, app,
+                        "com.bbk.launcher2.ui.hotseat.NinePatchInsideBlurView",
+                        "onSizeChanged");
+                // 桌面页面切换会重建层级，挂一次层级变化立即重算。
+                hookActivityClass(lpparam, app,
+                        "com.bbk.launcher2.Launcher",
+                        "onCreate", "onResume");
+                hookActivityClass(lpparam, app,
+                        "com.bbk.launcher2.launcher.Launcher",
+                        "onCreate", "onResume");
+                hookActivityClass(lpparam, app,
+                        "com.bbk.launcher2.ui.Launcher",
+                        "onCreate", "onResume");
                 break;
             case "mi_calendar":
                 hookViewClass(lpparam, app,
@@ -2224,6 +2254,14 @@ public final class UniversalHookEntry {
                             // resolution scan once and cache the newly attached row.
                             UniversalHostAdapter.invalidateCachedHostRoot(activity, app);
                         }
+                        if (app != null && app.isDockHost()) {
+                            // 桌面 Dock 走独立旁路：不进导航栏安装管线（那条链需要页签模型）。
+                            // 这里已经是在宿主的布局回调里，直接同步安装/同步几何，不排延迟任务。
+                            if (matches(activity, app)) {
+                                VivoDockInstaller.install(activity, app);
+                            }
+                            return;
+                        }
                         scheduleExactRetry(activity, app);
                     }
                 });
@@ -2592,6 +2630,10 @@ public final class UniversalHookEntry {
 
     private static void scheduleExactRetry(Activity activity, TargetApp app) {
         if (!matches(activity, app)) return;
+        if (app != null && app.isDockHost()) {
+            VivoDockInstaller.install(activity, app);
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         Long last = LAST_EXACT_RETRY.get(activity);
         if (last != null && now - last < 90L) return;
@@ -2622,6 +2664,12 @@ public final class UniversalHookEntry {
     private static boolean matches(Activity activity, TargetApp app) {
         if (LiquidTabPortAdapter.supports(app)) return activity != null && LiquidTabPortAdapter.matchesActivity(activity, app);
         if (activity == null || app == null) return false;
+        // 桌面主界面 Activity 名随 ROM 版本变化，不能靠精确类名匹配。
+        // Dock 的作用域已经由 scope.list 限定为 com.bbk.launcher2，
+        // 所以这里只要确认包名一致就够了，避免因 Activity 改名而整体失效。
+        if (app.isDockHost()) {
+            return app.packageName.equals(activity.getPackageName());
+        }
         if (app.matchesActivity(activity.getClass().getName())) return true;
         if (app == TargetApp.DOUYIN) {
             // Some Douyin builds wrap MainActivity in a package-local subclass.
@@ -2661,6 +2709,11 @@ public final class UniversalHookEntry {
         if (!matches(activity, app) || activity.getWindow() == null) return;
         View decor = activity.getWindow().getDecorView();
         if (decor == null) return;
+        if (app != null && app.isDockHost()) {
+            // 桌面 Dock：独立旁路，且不排延迟任务（桌面是常驻进程，避免无谓唤醒）。
+            VivoDockInstaller.install(activity, app);
+            return;
+        }
         boolean vivo = app != null && app.key.startsWith("vivo_");
         long now = SystemClock.uptimeMillis();
         synchronized (LAST_INSTALL_AT) {

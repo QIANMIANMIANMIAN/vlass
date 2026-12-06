@@ -625,6 +625,10 @@ public abstract class UniversalHostAdapter implements HostNavigationAdapter {
             case "vivo_music":
             case "vivo_notes":
                 return new VivoNavigatorAdapter(activity, app, settings);
+            case "vivo_launcher":
+                // 桌面 Dock 没有页签模型，不构造导航栏适配器。
+                // 渲染走 VivoDockInstaller + MiuixDockGlassView 独立旁路。
+                return null;
             case "mi_calendar": return new MiCalendarAdapter(activity, app, settings);
             case "mi_compass": return new MiCompassAdapter(activity, app, settings);
             default: return null;

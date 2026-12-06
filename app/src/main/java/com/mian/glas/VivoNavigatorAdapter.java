@@ -1280,6 +1280,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 // 真正显示在底部的是 v_bottom_navigation（VBottomNavigationView）。
                 // 它的白卡片来自宿主自己的 applyBgMode()，必须用专用的清法，见下。
                 clearVivoNavCard();
+            }
             if ("vivo_clock".equals(app.key)) {
                 // ==== 真实结构（解包 com.android.BBKClock 8.0.3.13 的 res/layout/activity_timer.xml）====
                 //
