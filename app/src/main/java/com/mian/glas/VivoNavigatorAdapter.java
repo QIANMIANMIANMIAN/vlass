@@ -51,9 +51,23 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     VivoNavigatorAdapter(Activity activity, TargetApp app, TargetAppSettings settings) {
         super(activity, app, settings);
         cachedBar = resolveBar();
-        ModuleLog.i(TAG, app.key + ": bar=" + (cachedBar == null ? "null" : cachedBar.getClass().getName()));
+        ModuleLog.i(TAG, app.key + ": bar=" + (cachedBar == null ? "null" : cachedBar.getClass().getName())
+                + " id=" + (cachedBar == null ? "?" : idName(cachedBar)));
         if (cachedBar == null) armRetry();
         refresh();
+    }
+
+    /** 底栏的资源 id 名，用来一眼确认到底绑到了哪条栏（v_bottom_navigation / tabLayout / …）。 */
+    private String idName(View view) {
+        if (view == null) return "?";
+        int id = view.getId();
+        if (id == android.R.id.tabhost) return "android:tabhost";
+        if (id == android.R.id.tabs) return "android:tabs";
+        try {
+            return activity.getResources().getResourceEntryName(id);
+        } catch (Throwable ignored) {
+            return Integer.toHexString(id);
+        }
     }
 
     private String barClass() {
@@ -82,13 +96,28 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                // 新版商店的底栏是 home_page_root_view 里的 v_bottom_navigation（VBottomNavigationView，
-                // vIsCardStyle=true 的白色卡片）；TabWidget/tab_container 是旧版那条，常常是隐藏的。
-                // 先找真正可见的那条，避免玻璃贴到一条不显示的栏上、白卡留在原地。
-                found = findId("v_bottom_navigation");
-                if (found != null && (found.getVisibility() != View.VISIBLE || found.getWidth() == 0)) {
-                    found = null;
-                }
+                // ==== 真实结构（解包 com.bbk.appstore 10.6.39.5 的 res/-kJ.xml = home_page_root_view 确认）====
+                //
+                //   RelativeLayout (id 0x7f090838)
+                //     ├─ FrameLayout (android.R.id.content 占位)
+                //     ├─ 若干 ViewStub / include（都在 tab_container 之上）
+                //     ├─ ImageView  bottom_bg        (0x7f090362)  visibility=gone
+                //     ├─ FrameLayout tab_container   (0x7f091047)  layout_alignParentBottom=true
+                //     │    ├─ VDivider tab_container_line (0x7f091048) visibility=gone
+                //     │    └─ TabWidget (android.R.id.tabs)      ← 旧版底栏，容器里唯一子节点
+                //     ├─ View (0x7f09042c) 高 0dp 的点击占位
+                //     └─ ViewStub v_bottom_navigation_stub (0x7f091255) → inflatedId v_bottom_navigation
+                //          layout=res/_CS.xml，内容就是 VBottomNavigationView
+                //          （wrap_content × 70dp，marginBottom 30dp，app:vIsCardStyle=true）
+                //
+                // 也就是说：真正显示在底部的是 v_bottom_navigation 那条浮起的白卡片，
+                // TabWidget 装在 tab_container 里、被白卡片整个盖住了。
+                // 之前一直绑到 TabWidget（日志 bar=android.widget.TabWidget、tabs=2），
+                // 于是玻璃贴在一条看不见的栏上，白卡片留在原地 = 用户看到的“白底”+“底栏不对”。
+                //
+                // 现在的顺序：先认 v_bottom_navigation；只要它 attached 就优先用它，
+                // 只有它确实不存在（老版本商店）才退回 TabWidget。
+                found = preferVisibleNav(findId("v_bottom_navigation"));
                 if (found == null) found = tabHostWidget();
                 if (found == null) found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
                 if (found == null) found = lowestOfClass(ANDROID_TAB_WIDGET);
@@ -162,6 +191,21 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 return true;
             }
         });
+    }
+
+    /**
+     * 底栏候选筛选：attached 就认为可用，不再要求 width>0。
+     *
+     * 为什么去掉 width>0：v_bottom_navigation 由 ViewStub 展开，inflate 后要等一次 layout 才有宽度。
+     * 旧代码在这里判 width==0 就退回 TabWidget，于是模块在“底栏刚展开还没量到宽度”的那一帧
+     * 就永久绑到了错误的 TabWidget 上（后续 cachedBar 一直有效，再也不会重新选）。
+     * 现在只要求 attachedToWindow + visibility 不是 GONE；宽度问题交给后面的重试和 tickFrame。
+     */
+    private static View preferVisibleNav(View candidate) {
+        if (candidate == null) return null;
+        if (!candidate.isAttachedToWindow()) return null;
+        if (candidate.getVisibility() == View.GONE) return null;
+        return candidate;
     }
 
     /** 以页签项的真实实例反推底栏容器，避免抓到顶部栏目条或错误层级的同名控件。 */
@@ -238,8 +282,46 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (cachedBar == null || !cachedBar.isAttachedToWindow()) {
             View resolved = resolveBar();
             if (resolved != null) cachedBar = resolved;
+            return cachedBar;
+        }
+        // ==== 允许“换绑到更优的底栏” ====
+        // 商店的 ViewStub 是异步展开的：进首页时 v_bottom_navigation 可能还没 inflate，
+        // 此时只能先绑 TabWidget。等它展开后必须能切过去，否则会一直贴在错误的栏上
+        // （旧代码只有 cachedBar 失效才会重新 resolve，所以一旦绑错就是永久的）。
+        // 只在“当前绑的不是首选目标、而首选目标现在可用了”时才换，避免来回抖动。
+        View preferred = preferredBar();
+        if (preferred != null && preferred != cachedBar) {
+            ModuleLog.i(TAG, app.key + ": rebind bar " + cachedBar.getClass().getName()
+                    + " -> " + preferred.getClass().getName());
+            cachedBar = preferred;
+            // 换了底层栏，页签列表必须重算，否则会沿用旧栏的页签对象。
+            tabs.clear();
+            allTabs.clear();
+            icons = null;
+            cachedIcons = null;
+            labels = null;
+            lastLoggedCount = -1;
+            lastIconSignature = Long.MIN_VALUE;
+            refresh();
         }
         return cachedBar;
+    }
+
+    /** 当前宿主“最应该被模块接管”的那条栏；null 表示没有更优选择。 */
+    private View preferredBar() {
+        switch (app.key) {
+            case "vivo_app_store": {
+                // 见 resolveBar() 里对 home_page_root_view 的结构说明：
+                // v_bottom_navigation 才是真正显示在底部的那条，TabWidget 是被它盖住的旧栏。
+                View nav = preferVisibleNav(findId("v_bottom_navigation"));
+                if (nav == null) return null;
+                // 必须有宽度才算“展开完成”，否则会在一展开就换、连着自己抖动。
+                if (nav.getWidth() <= 0 || nav.getHeight() <= 0) return null;
+                return nav;
+            }
+            default:
+                return null;
+        }
     }
 
     /** 当前是否已经有可用的底栏 + 页签解析结果（用于决定要不要重装）。 */
@@ -295,13 +377,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 label = i < app.labels.length ? app.labels[i] : "";
             }
             resolvedLabels[i] = label;
-            // 矢量图标集已经覆盖的页签不再抓位图：Compose 侧会直接用 VivoTabIcons 画。
-            // 这一步很关键——适配器每次心跳都会重建（缓存归零），如果还走 rasterizeIcon，
-            // 就是每 6 秒给每个页签重新分配一批位图并重新 publish，肉眼可见地闪一下。
-            if (VivoTabIconSet.handles(app.key, label)) {
-                resolvedIcons[i] = null;
-                continue;
-            }
             Bitmap cached = cachedIcons != null && i < cachedIcons.length ? cachedIcons[i] : null;
             Bitmap raster = cached;
             if (raster == null) {
@@ -435,12 +510,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (tabs.isEmpty()) return;
         Bitmap[] next = new Bitmap[tabs.size()];
         for (int i = 0; i < tabs.size(); i++) {
-            String label = labels != null && i < labels.length ? labels[i] : null;
-            if (VivoTabIconSet.handles(app.key, label)) {
-                // 矢量图标：完全不需要位图，也别让"抓不到就整批不发布"拖累其它页签。
-                next[i] = null;
-                continue;
-            }
             Bitmap bitmap = rasterizeIcon(tabs.get(i));
             if (bitmap == null && icons != null && i < icons.length) bitmap = icons[i];
             if (bitmap == null) return; // 不发布残缺帧
@@ -1066,6 +1135,100 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
+    /**
+     * 干掉 OriginOS VBottomNavigationView 的「白色圆角卡片」。
+     *
+     * ==== 真机证据（解包 com.bbk.appstore 10.6.39.5 的 VBottomNavigationView）====
+     *
+     *   private int resolveBgMode() {
+     *       if (isFloating()) {
+     *           if (mMaterialHostedByFusion) return BG_MODE_TRANSPARENT_FOR_MATERIAL; // 0
+     *           if (mGlassEffectDelegate != null && isNeedTransparent() && !isApplyTheme)
+     *               return BG_MODE_TRANSPARENT_FOR_MATERIAL;                        // 0
+     *           if (isBlurSuccess) return BG_MODE_LEGACY_RES;                       // 1（透明 res）
+     *           return BG_MODE_ROUNDED_OPAQUE;                                     // 2  ← 白卡！
+     *       }
+     *       return BG_MODE_ROUNDED_STROKE_ONLY;                                    // 3
+     *   }
+     *
+     *   private void applyBgMode(int mode, Integer color) {
+     *       switch (mode) {
+     *         case 0: setBackgroundColor(0); break;                    // 全透明
+     *         case 1: setBackground(getDrawable(ctx, 0x0104000D)); break; // @android:color/transparent
+     *         case 2: if (color != null) setBackground(buildRoundedBg(color));
+     *                 else setBackground(buildRoundedBg(resolveOpaqueSolidColor())); // ← 不透明白卡
+     *         case 4: setBackground(buildCustomResRoundedBg()); break;
+     *       }
+     *   }
+     *
+     * 结论：白卡 = bgMode 2 = isBlurSuccess == false。
+     * 所以这里分两步：
+     *   1. 每个绘制帧之前把 isBlurSuccess 强制为 true，让宿主自己走 case 1（透明 res）；
+     *   2. 兜底直接把背景清成透明（防止宿主缓存的 mGradientDrawable 还挂着白底）。
+     *
+     * 不走改 APK 资源那条路：originui_vbottomnavigationview_background_color_* 这组颜色名
+     * 在这个包名里解析不到，而且改 APK 会让这份映射随版本漂移，hook 字段更稳。
+     */
+    private void clearVivoNavCard() {
+        View bar = cachedBar;
+        if (bar == null) return;
+        try {
+            // 白卡在 VBottomNavigationView 自己身上；如果是被包裹层挡着，也把父层清掉。
+            List<View> targets = new ArrayList<>(4);
+            targets.add(bar);
+            View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+            if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(200f)) {
+                targets.add(parent);
+            }
+            for (View target : targets) {
+                for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
+                    if (!"com.originui.widget.navigation.VBottomNavigationView"
+                            .equals(type.getName())) continue;
+                    // 1) 让宿主下次 resolveBgMode() 走透明分支
+                    java.lang.reflect.Field blurSuccess = type.getDeclaredField("isBlurSuccess");
+                    blurSuccess.setAccessible(true);
+                    if (!blurSuccess.getBoolean(target)) {
+                        blurSuccess.setBoolean(target, true);
+                    }
+                    break;
+                }
+                // 2) 直接清掉已经挂上的白底（含 elevation 阴影，否则边缘还有一圈白雾）
+                if (target.getBackground() != null) target.setBackground(null);
+                if (target instanceof ViewGroup && ((ViewGroup) target).getForeground() != null) {
+                    ((ViewGroup) target).setForeground(null);
+                }
+                if (target.getElevation() != 0f) target.setElevation(0f);
+                VivoMaterialSuppressor.suppress(target);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 时钟的 NavigationBarFakeView：宿主的“假底栏”替身，声明在 tabLayout 之后，
+     * 会盖在真底栏和我们的玻璃之上。它没有实际功能（真正的页签在 tabLayout 里），
+     * 所以直接 GONE 最干净；同时清背景兜底，防止宿主把它设回 VISIBLE。
+     */
+    private void hideClockFakeView() {
+        View decor = decor();
+        if (decor == null) return;
+        try {
+            int id = activity.getResources().getIdentifier(
+                    "navigation_fake_view", "id", app.packageName);
+            if (id == 0) return;
+            View fake = decor.findViewById(id);
+            if (fake == null) return;
+            if (fake.getVisibility() != View.GONE) fake.setVisibility(View.GONE);
+            if (fake.getBackground() != null) fake.setBackground(null);
+            if (fake instanceof ViewGroup && ((ViewGroup) fake).getForeground() != null) {
+                ((ViewGroup) fake).setForeground(null);
+            }
+            if (fake.getElevation() != 0f) fake.setElevation(0f);
+            VivoMaterialSuppressor.suppress(fake);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 文件管理底栏上方的「已用 xx GB」占据底栏位置，必须一起去掉。 */
     private void hideStorageHint(View bar) {
         View decor = decor();
@@ -1110,21 +1273,33 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     if (tabHost.getBackground() != null) tabHost.setBackground(null);
                     VivoMaterialSuppressor.suppress(tabHost);
                 }
-                // 新版商店的白色底板：tab_container（旧版底栏容器）+ bottom_bg（渐变背景图）
-                // + v_bottom_navigation 自己那张白卡（vIsCardStyle）。
+                // 旧版商店的残留底板（ViewStub 展开前的 TabWidget 那条）。
                 killNamedPlate("tab_container");
                 killNamedPlate("bottom_bg");
                 killNamedPlate("tab_container_line");
-            }
+                // 真正显示在底部的是 v_bottom_navigation（VBottomNavigationView）。
+                // 它的白卡片来自宿主自己的 applyBgMode()，必须用专用的清法，见下。
+                clearVivoNavCard();
             if ("vivo_clock".equals(app.key)) {
-                // 时钟在底栏位置额外叠了一层 NavigationBarFakeView（毛玻璃/灰底替身），
-                // 只清 tabLayout 的背景不够，这一层不透明度必须清掉。
-                killNamedPlate("navigation_fake_view");
-                // 时钟的底栏和别的宿主不一样：activity_timer.xml 里 tabLayout 是
-                // fill_parent 宽、并且是 ConstraintLayout 的直系子节点，整条横贯屏幕。
-                // 玻璃药丸只有 4*76dp 宽，所以左右两侧会漏出宿主自己的行背景/分割线，
-                // 看起来就像"时钟的底栏和别的应用不是同一个东西"。
-                // 这里按整条底栏带做一次全宽清理，把这条行彻底变成透明。
+                // ==== 真实结构（解包 com.android.BBKClock 8.0.3.13 的 res/layout/activity_timer.xml）====
+                //
+                //   ConstraintLayout
+                //     ├─ FrameLayout  fl_fragment_container   (0x7f090189) 0dp，撑满
+                //     ├─ VBottomNavigationView tabLayout      (0x7f0903c0) match_parent × wrap_content
+                //     ├─ ViewStub     vs_markup_view          (0x7f0904d3)
+                //     └─ NavigationBarFakeView navigation_fake_view (0x7f09027b)
+                //                                        match_parent × wrap_content   ← 最后声明
+                //
+                // 关键：NavigationBarFakeView 是 ConstraintLayout 的**最后一个子节点**，
+                // 所以它绘制在 tabLayout **之上**，而且宽度是 match_parent。
+                // 之前只把它 "清背景 + alpha=0"（killNamedPlate），但：
+                //   · 宿主自己会重设它的背景（它就是用来扮假底栏的）
+                //   · 它依然占着触摸区域，覆盖在玻璃药丸上
+                // 结果就是时钟的底栏既有多余的灰/白层，点击也不正常 —— 也就是“时钟底栏要重做”。
+                // 这里直接把它 GONE 掉，让位给玻璃。
+                hideClockFakeView();
+                // tabLayout 是 match_parent 全宽，玻璃药丸只有 tabs*76dp 宽，
+                // 左右两侧会漏出宿主自己的行背景/分割线，一并清掉。
                 clearFullWidthBottomBand(bar);
             }
             if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
@@ -1439,6 +1614,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 if (bar != null && bar.isAttachedToWindow()) {
                     if (bar.getAlpha() != 0f) bar.setAlpha(0f);
                     VivoMaterialSuppressor.suppress(bar);
+                    // VBottomNavigationView 会在每次 uiMode/主题/模糊状态变化时重新 applyBgMode，
+                    // 白卡随时可能被宿主自己画回来。这里每帧压一次（纯反射+判空，成本可忽略）。
+                    clearVivoNavCard();
+                    // 时钟的假底栏也会被宿主设回可见，同样每帧压一次。
+                    if ("vivo_clock".equals(app.key)) hideClockFakeView();
                     View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
                     if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
                         VivoMaterialSuppressor.suppress(parent);

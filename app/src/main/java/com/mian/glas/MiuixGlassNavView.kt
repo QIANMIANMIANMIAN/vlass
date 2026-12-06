@@ -2972,10 +2972,6 @@ private fun NavIcon(
     //
     // 优先级：vivo 专用图标集 > 宿主原生位图 > Ported/内置兜底。
     // （vivo 专用集覆盖不到的 label 会返回 false，自然落回下面的宿主位图。）
-    if (vivoTabIconHandles(hostAppKey, label)) {
-        Canvas(modifier = modifier) { drawVivoTabIcon(hostAppKey, label, color, selected) }
-        return
-    }
     if (nativeIcon != null) {
         Image(
             bitmap = nativeIcon,
