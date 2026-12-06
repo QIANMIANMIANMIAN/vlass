@@ -305,7 +305,7 @@ public final class TargetApp {
         new String[]{"最近", "文件", "云盘"}, new int[]{0, 1, 2}, false
     );
     public static final TargetApp VIVO_CONTACTS = new TargetApp(
-        "vivo_contacts", "com.android.contacts", "电话",
+        "vivo_contacts", "com.android.contacts", "电话与联系人",
         new String[]{"com.android.dialer.BBKTwelveKeyDialer"},
         new String[]{"电话", "联系人"}, new int[]{0, 1},
         new String[]{"电话", "联系人"}, new int[]{0, 1}, false

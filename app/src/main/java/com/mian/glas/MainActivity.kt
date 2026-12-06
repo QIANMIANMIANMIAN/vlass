@@ -284,12 +284,18 @@ class MainActivity : ComponentActivity() {
                         )
                         val config = TargetAppSettings.loadLocal(context, app)
                         AppEntry(
-                            name = if (app == TargetApp.MI_PHONE) app.displayName else info.label,
+                            name = if (app == TargetApp.MI_PHONE || app.key.startsWith("vivo_")) {
+                                app.displayName
+                            } else {
+                                info.label
+                            },
                             packageName = app.packageName,
                             icon = info.icon,
                             fallbackText = app.displayName.take(1),
                             fallbackColor = targetFallbackColor(app.key),
-                            installed = info.installed,
+                            // 这 7 个宿主是本模块唯一目标，某些系统上包可见性会误判为未安装，
+                            // 这里强制保留入口，避免设置项消失。
+                            installed = info.installed || app.key.startsWith("vivo_"),
                             enabled = config.enabled,
                             onOpen = { openTarget(app) },
                         )

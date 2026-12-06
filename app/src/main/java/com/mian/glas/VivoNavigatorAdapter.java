@@ -535,7 +535,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
-            hideBottomScrim(bar);
+            clearChrome(bar);
         } catch (Throwable ignored) {}
     }
 
@@ -564,6 +564,48 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
      * 笔记与应用商店的原底栏外面还套着一层白底/分隔容器，只把底栏置透明会留下白块。
      * 把与底栏同底对齐、宽度铺满、高度较矮的同级容器一起透明掉。
      */
+    /**
+     * 对齐 LiquidVivo 的 clearChrome：原底栏的白底/阴影/选中条/分割线都不在底栏自己的 drawable 里，
+     * 而是同级或父级的背景与 1~2px 分割线，只置 alpha 会留下白块。
+     */
+    private void clearChrome(View bar) {
+        if (bar == null) return;
+        try {
+            if (bar.getBackground() != null) bar.setBackground(null);
+            if (bar.getElevation() != 0f) bar.setElevation(0f);
+            if (bar instanceof android.widget.TabWidget) {
+                ((android.widget.TabWidget) bar).setStripEnabled(false);
+            }
+            if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+
+            View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+            if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(320f)) {
+                if (parent.getBackground() != null) parent.setBackground(null);
+                if (parent instanceof ViewGroup) {
+                    ViewGroup group = (ViewGroup) parent;
+                    if (group.getForeground() != null) group.setForeground(null);
+                    hideDividers(group, bar);
+                }
+                if (parent.getElevation() != 0f) parent.setElevation(0f);
+                if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 1~2px 的整行分割线是白线的来源，直接 GONE。 */
+    private void hideDividers(ViewGroup group, View bar) {
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        List<View> all = new ArrayList<>(32);
+        walk(group, all);
+        for (View view : all) {
+            if (view == bar || view.getVisibility() != View.VISIBLE) continue;
+            if (view.getHeight() <= 0 || view.getHeight() > dp(3f)) continue;
+            if (view.getWidth() < screenWidth * 0.5f) continue;
+            view.setVisibility(View.GONE);
+        }
+    }
+
     private void hideBottomScrim(View bar) {
         if (!"vivo_notes".equals(app.key) && !"vivo_app_store".equals(app.key)) return;
         int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
