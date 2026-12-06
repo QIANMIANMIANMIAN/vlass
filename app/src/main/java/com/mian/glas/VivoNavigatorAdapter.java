@@ -236,6 +236,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     private void refresh() {
+        View decorView = decor();
+        if (decorView != null) attachHierarchyListener(decorView);
         View bar = navigation();
         List<View> found = collectTabs(bar);
         if (found.size() >= 2 && found.size() <= 6) {
@@ -333,6 +335,30 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     private boolean audited;
     private long lastIconSignature = Long.MIN_VALUE;
+    private ViewGroup hierarchyHost;
+    private final ViewGroup.OnHierarchyChangeListener hierarchyListener =
+            new ViewGroup.OnHierarchyChangeListener() {
+                @Override public void onChildViewAdded(View parent, View child) {
+                    forceTick();
+                }
+
+                @Override public void onChildViewRemoved(View parent, View child) {
+                    forceTick();
+                }
+            };
+
+    /** 有视图被加上/移除（相册打开大图、长按进编辑），立刻重算一次，不等下一个采样周期。 */
+    private void forceTick() {
+        lastTickAt = 0L;
+        tickFrame();
+    }
+
+    private void attachHierarchyListener(View decor) {
+        if (!(decor instanceof ViewGroup) || decor == hierarchyHost) return;
+        if (hierarchyHost != null) hierarchyHost.setOnHierarchyChangeListener(null);
+        hierarchyHost = (ViewGroup) decor;
+        hierarchyHost.setOnHierarchyChangeListener(hierarchyListener);
+    }
 
     /** 图标是否正处在动画/按压中——这时必须连续重采样，"抓一帧就冻住"就是从这来的。 */
     private boolean iconsBusy() {
