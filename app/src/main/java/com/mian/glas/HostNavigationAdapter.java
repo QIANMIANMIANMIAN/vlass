@@ -47,6 +47,9 @@ public interface HostNavigationAdapter {
     /** Resolve the page that is currently visible behind the glass. */
     default View getBackdropSourceView() { return null; }
 
+    /** 取景窗口向上偏移的 dp，用于底栏后面本身是空白底色的宿主。 */
+    default float backdropSampleOffsetDp() { return 0f; }
+
     /**
      * Use the adapter's page view as the actual capture root instead of only using it as a
      * change hint. Hosts should opt in only when that view covers the glass strip in stable screen

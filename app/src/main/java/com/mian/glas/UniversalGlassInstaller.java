@@ -1118,6 +1118,9 @@ public final class UniversalGlassInstaller {
         }
         state.nav.setLabels(state.adapter.getVisibleLabels());
         applyBackdropProfile(state);
+        state.nav.setBackdropSampleOffsetPx(
+                Math.round(state.adapter.backdropSampleOffsetDp()
+                        * activity.getResources().getDisplayMetrics().density));
         state.nav.setBackdropBlankFrameGuard(
                 state.adapter.preserveLastBackdropOnBlankFrame()
         );

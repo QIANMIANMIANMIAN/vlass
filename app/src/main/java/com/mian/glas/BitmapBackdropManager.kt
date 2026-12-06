@@ -56,6 +56,8 @@ internal class BitmapBackdropManager(
 
     private var running = false
     private var captureHeightDp = DEFAULT_CAPTURE_HEIGHT_DP
+    /** 往上偏移取景窗口：底栏后面本身是空白（窗口底色）时，改取底栏上方的内容，玻璃才有东西可折射。 */
+    private var sampleOffsetPx = 0
     private var capturePending = true
     private var forceCapture = true
     private var capturing = false
@@ -559,7 +561,8 @@ internal class BitmapBackdropManager(
             val requestedHeight = (captureHeightDp * density).toInt().coerceAtLeast(1)
             val desiredLeft = glassLocation[0]
             val desiredTop = glassLocation[1] +
-                (glassView.height - requestedHeight).coerceAtLeast(0)
+                (glassView.height - requestedHeight).coerceAtLeast(0) -
+                sampleOffsetPx
             val rootRight = rootLocation[0] + root.width
             val rootBottom = rootLocation[1] + root.height
             val sampleWidth = minOf(glassView.width, root.width).coerceAtLeast(1)

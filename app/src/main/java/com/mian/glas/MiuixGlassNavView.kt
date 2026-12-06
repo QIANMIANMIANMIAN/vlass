@@ -1187,6 +1187,16 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
         }
     }
 
+    /**
+     * 取景窗口向上偏移。底栏后面本身就是空白（窗口底色）时，改取底栏上方的内容，
+     * 玻璃才有真实的折射内容，而不是一片白。
+     */
+    fun setBackdropSampleOffsetPx(px: Int) {
+        if (bitmapBackdropManagerDelegate.isInitialized()) {
+            bitmapBackdropManager.setSampleOffsetPx(px)
+        }
+    }
+
     fun setCoolapkLegacyCaptureHeightDp(heightDp: Float) {
         configuredBackdropCaptureHeightDp = heightDp
         updateHyperCaptureGeometry()

@@ -332,6 +332,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     private boolean audited;
+    private long lastIconSignature = Long.MIN_VALUE;
 
     /** 图标是否正处在动画/按压中——这时必须连续重采样，"抓一帧就冻住"就是从这来的。 */
     private boolean iconsBusy() {
@@ -378,6 +379,31 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
      *  - 宿主自己把底栏设成 GONE（相册打开大图就是这样）时立刻同步隐藏，不再等 800ms 轮询；
      *  - 图标在按压/动画中时按 ~80ms 重采样，动画放完再抓最后一帧，不会停在中途。
      */
+    /** 图标当前状态的指纹：drawable 身份/状态/bounds/缩放。没变就不用重抓。 */
+    private long iconSignature() {
+        long hash = 17L;
+        for (View item : tabs) {
+            if (item == null) continue;
+            hash = hash * 31 + System.identityHashCode(item);
+            hash = hash * 31 + Float.floatToIntBits(item.getScaleX());
+            hash = hash * 31 + Float.floatToIntBits(item.getScaleY());
+            hash = hash * 31 + Float.floatToIntBits(item.getTranslationY());
+            View leaf = iconContainer(item);
+            if (leaf == null) continue;
+            hash = hash * 31 + leaf.getWidth() * 31L + leaf.getHeight();
+            if (leaf instanceof ImageView) {
+                Drawable drawable = ((ImageView) leaf).getDrawable();
+                hash = hash * 31 + System.identityHashCode(drawable);
+                if (drawable != null) {
+                    hash = hash * 31 + drawable.getLevel();
+                    hash = hash * 31 + java.util.Arrays.hashCode(drawable.getState());
+                    hash = hash * 31 + drawable.getBounds().hashCode();
+                }
+            }
+        }
+        return hash;
+    }
+
     private void tickFrame() {
         View bar = cachedBar;
         if (bar == null || !bar.isAttachedToWindow()) return;
@@ -402,6 +428,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             refresh();
             return;
         }
+        boolean animating = iconsBusy();
+        long signature = iconSignature();
+        if (!animating && signature == lastIconSignature && icons != null && icons.length == tabs.size()) {
+            return; // 静止且没变化：不做任何位图工作
+        }
+        lastIconSignature = signature;
         recaptureIcons();
     }
 
@@ -701,26 +733,28 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
      *     这样宿主对图标做的缩放（点击动画）会被如实还原。
      *  3. 连续采样（≤30Hz）。动画期间每一帧都重新抓，玻璃底栏上的图标才跟着动，而不是停在第一帧。
      */
-    private static final int ICON_CAPTURE_INTERVAL_MS = 33;
+    private static final int ICON_CAPTURE_INTERVAL_MS = 48;
 
     private Bitmap rasterizeIcon(View item) {
         if (item == null) return null;
         int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        boolean drew = drawIconLeaves(canvas, item, size, 0);
+        View iconLeaf = iconContainer(item);
+        boolean drew = drawIconLeaves(canvas, iconLeaf == null ? item : iconLeaf, size, 0);
         if (!drew || !hasPixels(bitmap)) {
             // AnimatedVector 的 ConstantState 在动画启动前是空路径，克隆出来是空白。
-            // 这时只读地画一次活视图，保证图标一定有内容。
+            // 这时只读地画一次活视图（只画图标那一个叶子，绝不连文字一起画）。
             bitmap.eraseColor(Color.TRANSPARENT);
+            View fallback = iconLeaf == null ? item : iconLeaf;
             try {
-                float scale = Math.min((float) size / Math.max(1, item.getWidth()),
-                        (float) size / Math.max(1, item.getHeight()));
+                float scale = Math.min((float) size / Math.max(1, fallback.getWidth()),
+                        (float) size / Math.max(1, fallback.getHeight()));
                 canvas.save();
-                canvas.translate((size - item.getWidth() * scale) / 2f,
-                        (size - item.getHeight() * scale) / 2f);
+                canvas.translate((size - fallback.getWidth() * scale) / 2f,
+                        (size - fallback.getHeight() * scale) / 2f);
                 canvas.scale(scale, scale);
-                item.draw(canvas);
+                fallback.draw(canvas);
                 canvas.restore();
                 drew = true;
             } catch (Throwable ignored) {
@@ -737,6 +771,30 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
         canvas.drawRect(0, 0, size, size, wash);
         return hasPixels(bitmap) ? bitmap : null;
+    }
+
+    /**
+     * 找到页签里"承图标"的那一支：优先 ImageView 的直接父容器，
+     * 其次第一个不含 TextView 的可见子节点。绝不要把整格（含文字）当图标。
+     */
+    private static View iconContainer(View item) {
+        if (!(item instanceof ViewGroup)) return item instanceof ImageView ? item : null;
+        ViewGroup group = (ViewGroup) item;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            if (child instanceof ImageView) return child;
+        }
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            if (child instanceof TextView) continue;
+            if (child instanceof ViewGroup) {
+                View inner = iconContainer(child);
+                if (inner != null) return inner;
+            }
+        }
+        return null;
     }
 
     /** 把一个页签里的图标叶子画进方块，返回是否画到了东西。 */
@@ -810,10 +868,10 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (bitmap == null) return false;
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
-        for (int y = 0; y < height; y += 3) {
-            for (int x = 0; x < width; x += 3) {
-                if (Color.alpha(bitmap.getPixel(x, y)) > 8) return true;
-            }
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        for (int i = 0; i < pixels.length; i += 5) {
+            if ((pixels[i] >>> 24) > 8) return true;
         }
         return false;
     }
@@ -965,6 +1023,24 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
+    /** 找屏幕上某一点最顶层的可见 View（按绘制顺序，后画的在上）。 */
+    private static View topmostAt(ViewGroup group, int x, int y) {
+        int[] location = new int[2];
+        for (int i = group.getChildCount() - 1; i >= 0; i--) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            child.getLocationOnScreen(location);
+            if (x < location[0] || x >= location[0] + child.getWidth()) continue;
+            if (y < location[1] || y >= location[1] + child.getHeight()) continue;
+            if (child instanceof ViewGroup) {
+                View inner = topmostAt((ViewGroup) child, x, y);
+                if (inner != null) return inner;
+            }
+            return child;
+        }
+        return null;
+    }
+
     private static boolean isContentRoot(View view) {
         try {
             if (view.getId() == android.R.id.content) return true;
@@ -1008,6 +1084,19 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     + " bg=" + background + " alpha=" + view.getAlpha()
                     + " vis=" + view.getVisibility() + " elev=" + view.getElevation());
         }
+        // 底栏中心点上最顶层的那个 View 是谁——如果它不是我们的悬浮层，白底就是它画的。
+        int[] center = new int[2];
+        bar.getLocationOnScreen(center);
+        int x = center[0] + bar.getWidth() / 2;
+        int y = center[1] + bar.getHeight() / 2;
+        StringBuilder chain = new StringBuilder();
+        View hit = topmostAt(decor, x, y);
+        while (hit != null) {
+            if (chain.length() > 0) chain.append(" <- ");
+            chain.append(hit.getClass().getSimpleName());
+            hit = hit.getParent() instanceof View ? (View) hit.getParent() : null;
+        }
+        ModuleLog.i(TAG, "audit topmost@" + x + "," + y + " = " + chain);
     }
 
     /** 1~2px 的整行分割线是白线的来源，直接 GONE。 */
@@ -1154,6 +1243,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         // 只把原底栏整体移出屏幕，保留它的测量尺寸与点击链；再配合 alpha=0 消除残留黑线。
         if (bar != null) plan.offscreen(bar);
         return plan;
+    }
+
+    @Override public float backdropSampleOffsetDp() {
+        // 应用商店底栏后面是窗口白底，往上取一屏内容才不会显示成白条。
+        return "vivo_app_store".equals(app.key) ? 56f : 0f;
     }
 
     @Override public View getBackdropSourceView() {
