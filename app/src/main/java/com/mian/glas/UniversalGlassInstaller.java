@@ -1343,21 +1343,18 @@ public final class UniversalGlassInstaller {
                         screenWidth - dp(activity, 4f),
                         pillWidth + dp(activity, RENDER_GUTTER_HORIZONTAL_DP * 2f)
                 );
-        if (state.adapter instanceof VivoNavigatorAdapter
-                && ((VivoNavigatorAdapter) state.adapter).keepsHostBarVisible()) {
-            // 商店：原生底栏是全宽的，玻璃也铺全宽，否则页签露在玻璃外面。
-            int storeWidth = screenWidth - dp(activity, 4f);
-            if (lp.width != storeWidth) {
-                lp.width = storeWidth;
-                state.nav.setLayoutParams(lp);
-            }
-        }
         int height = hyper ? dp(activity, Math.max(RENDER_HEIGHT_DP, 76f + hyperBottomInset / density + 32f))
                 : dp(activity, Math.max(RENDER_HEIGHT_DP, 56f + settings.bottomPaddingDp + 46f));
 
         ViewGroup.LayoutParams raw = state.nav.getLayoutParams();
         if (!(raw instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        if (state.adapter instanceof VivoNavigatorAdapter
+                && ((VivoNavigatorAdapter) state.adapter).keepsHostBarVisible()) {
+            // 商店：原生底栏是全宽的，玻璃也铺全宽，否则页签露在玻璃外面。
+            int storeWidth = screenWidth - dp(activity, 4f);
+            if (lp.width != storeWidth) lp.width = storeWidth;
+        }
         if (lp.width != width || lp.height != height) {
             lp.width = width;
             lp.height = height;
@@ -5175,6 +5172,12 @@ public final class UniversalGlassInstaller {
                 ViewGroup.LayoutParams raw = nav.getLayoutParams();
                 if (raw instanceof FrameLayout.LayoutParams) {
                     FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        if (state.adapter instanceof VivoNavigatorAdapter
+                && ((VivoNavigatorAdapter) state.adapter).keepsHostBarVisible()) {
+            // 商店：原生底栏是全宽的，玻璃也铺全宽，否则页签露在玻璃外面。
+            int storeWidth = screenWidth - dp(activity, 4f);
+            if (lp.width != storeWidth) lp.width = storeWidth;
+        }
                     int margin = buttons ? bars.bottom : 0;
                     nav.setHyperNavigationBottomInset(Math.max(0, bars.bottom - margin));
                     if (lp.bottomMargin != margin) {
