@@ -73,7 +73,20 @@ final class HyperGlassIconMask {
         return apply(src, tint, MODE_TINT);
     }
 
+    /** 空心模式：只保留描边（未选中）。 */
+    static Bitmap applyOutline(Bitmap src, int tint) {
+        return apply(src, tint, MODE_TINT, true);
+    }
+
+    static Bitmap applySolid(Bitmap src, int tint) {
+        return apply(src, tint, MODE_TINT, false);
+    }
+
     static Bitmap apply(Bitmap src, int tint, int mode) {
+        return apply(src, tint, mode, false);
+    }
+
+    static Bitmap apply(Bitmap src, int tint, int mode, boolean outline) {
         if (src == null) return null;
         final int w = src.getWidth();
         final int h = src.getHeight();
@@ -134,6 +147,7 @@ final class HyperGlassIconMask {
         final int span = w - 1 - 2 * m;
 
         int[] out = new int[n];
+        int[] alphas = outline ? new int[n] : null;
         for (int y = 0; y < w; y++) {
             final int rowBase = y * w;
             final boolean remove = plate;
@@ -191,10 +205,39 @@ final class HyperGlassIconMask {
                 int total = a + b;
                 int value = total != 0 ? (a * intensity + b * 255) / total : 0;
 
+                if (alphas != null) alphas[idx] = total;
                 // 写回：GRAYSCALE 走原版（RGB 同一灰度值），TINT 走染色
                 out[idx] = mode == MODE_GRAYSCALE
                         ? packGrayscale(value, total)
                         : packTint(tint, value, total);
+            }
+        }
+
+        // ==== 空心：alpha 减去「腐蚀后」的 alpha，只剩一圈描边 ====
+        if (alphas != null) {
+            int stroke = Math.max(2, w / 24);
+            for (int y = 0; y < w; y++) {
+                for (int x = 0; x < w; x++) {
+                    int idx = y * w + x;
+                    int a = alphas[idx];
+                    if (a == 0) {
+                        out[idx] = 0;
+                        continue;
+                    }
+                    int inner = 255;
+                    for (int dy = -stroke; dy <= stroke; dy++) {
+                        int yy = y + dy;
+                        if (yy < 0 || yy >= w) { inner = 0; break; }
+                        for (int dx = -stroke; dx <= stroke; dx++) {
+                            int xx = x + dx;
+                            int sample = (xx < 0 || xx >= w) ? 0 : alphas[yy * w + xx];
+                            if (sample < inner) inner = sample;
+                        }
+                    }
+                    int edge = Math.max(0, a - inner);
+                    out[idx] = (Math.min(255, edge) << 24)
+                            | (tint & 0x00FFFFFF);
+                }
             }
         }
 

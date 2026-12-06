@@ -105,9 +105,23 @@ internal class DockGlassDrawable(
      * 由 VivoDockInstaller 从 ItemIcon 的屏幕坐标换算后下发。
      */
     private var iconBitmaps: List<Bitmap> = emptyList()
+    private var solidBitmaps: List<Bitmap> = emptyList()
+    private var filledFlags: BooleanArray = BooleanArray(0)
     private var iconRects: List<IntArray> = emptyList()
 
     /** 下发图标（位图 + 位置）。空列表表示不画图标层。 */
+    /** 实心态（选中）图标，与空心一一对应。 */
+    fun setSolidIcons(bitmaps: List<Bitmap>?) {
+        solidBitmaps = bitmaps ?: emptyList()
+        invalidateSelf()
+    }
+
+    /** 每个图标当前是否选中（true=实心，false=空心描边）。 */
+    fun setIconFilled(flags: BooleanArray) {
+        filledFlags = flags
+        invalidateSelf()
+    }
+
     fun setIcons(bitmaps: List<Bitmap>?, rects: List<IntArray>?) {
         val nextBitmaps = bitmaps?.filter { !it.isRecycled } ?: emptyList()
         val nextRects = rects ?: emptyList()
@@ -165,7 +179,9 @@ internal class DockGlassDrawable(
     private fun drawIcons(canvas: Canvas, b: Rect) {
         if (iconBitmaps.isEmpty() || iconRects.size < iconBitmaps.size) return
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        iconBitmaps.forEachIndexed { index, bmp ->
+        iconBitmaps.forEachIndexed { index, outline ->
+            val bmp = if (filledFlags.getOrNull(index) == true
+                && solidBitmaps.getOrNull(index) != null) solidBitmaps[index] else outline
             val r = iconRects.getOrNull(index) ?: return@forEachIndexed
             if (r.size < 3 || r[2] <= 0) return@forEachIndexed
             val left = b.left + r[0]

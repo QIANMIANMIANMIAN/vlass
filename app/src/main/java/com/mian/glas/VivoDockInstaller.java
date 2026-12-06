@@ -349,9 +349,41 @@ final class VivoDockInstaller {
             // 按 300/800/1500/2600ms 重试，并在布局变化时再抓一次。
             refreshIcons(plate);
             scheduleIconRefresh(plate);
+            pollFilledState(plate);
         }
 
         /** 图标时序补偿：宿主图标 0x0 时等它测完再抓。 */
+        private final List<View> iconViews = new ArrayList<>();
+        private boolean[] lastFilled = new boolean[0];
+
+        /** 选中态：宿主用 activated/selected 表示时，实心；否则空心。 */
+        private void updateFilledState() {
+            if (glassDrawable == null || iconViews.isEmpty()) return;
+            boolean[] flags = new boolean[iconViews.size()];
+            boolean changed = flags.length != lastFilled.length;
+            for (int i = 0; i < iconViews.size(); i++) {
+                View v = iconViews.get(i);
+                boolean filled = v != null && (v.isActivated() || v.isSelected());
+                flags[i] = filled;
+                if (!changed && flags[i] != lastFilled[i]) changed = true;
+            }
+            if (!changed) return;
+            lastFilled = flags;
+            glassDrawable.setIconFilled(flags);
+        }
+
+        /** 选中态变化不一定有回调，400ms 轻量轮询一次（只读两个布尔）。 */
+        private void pollFilledState(final View plate) {
+            if (plate == null || destroyed) return;
+            plate.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (destroyed) return;
+                    updateFilledState();
+                    plate.postDelayed(this, 400L);
+                }
+            }, 400L);
+        }
+
         private void scheduleIconRefresh(final View plate) {
             if (plate == null) return;
             final long[] delays = {300L, 800L, 1500L, 2600L};
@@ -390,9 +422,9 @@ final class VivoDockInstaller {
             int mode = activity.getResources().getConfiguration().uiMode
                     & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
             boolean dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-            int base = dark ? 0xFF202124 : 0xFFF2F2F2;
-            // 0.4 alpha，与 FloatingBottomBar 的 containerColor 一致
-            glassDrawable.setSurfaceColor((base & 0x00FFFFFF) | (0x66 << 24));
+            // 用户要求：一层深色玻璃，上面浮着一排只有形状的图标。
+            int base = 0xFF15151A;
+            glassDrawable.setSurfaceColor((base & 0x00FFFFFF) | (0xC4 << 24));
         }
 
         /** 读宿主 NinePatchInsideBlurView.getRadius()。 */
@@ -578,7 +610,9 @@ final class VivoDockInstaller {
 
             // ==== A 方案：在 DockGlassDrawable 里画图标，不新建 View ====
             List<Bitmap> rendered = new ArrayList<>(icons.size());
+            List<Bitmap> solids = new ArrayList<>(icons.size());
             List<int[]> rects = new ArrayList<>(icons.size());
+            iconViews.clear();
             int[] plateLoc = new int[2];
             int[] iconLoc = new int[2];
             plate.getLocationOnScreen(plateLoc);
@@ -586,23 +620,29 @@ final class VivoDockInstaller {
                 try {
                     Bitmap raw = rasterizeIcon(v);
                     if (raw == null) continue;
-                    Bitmap mono = HyperGlassIconMask.apply(raw);
+                    // 空心（未选中）+ 实心（选中）两套：只保留形状，白色单色。
+                    Bitmap outline = HyperGlassIconMask.applyOutline(raw, 0xFFFFFFFF);
+                    Bitmap solid = HyperGlassIconMask.applySolid(raw, 0xFFFFFFFF);
                     raw.recycle();
-                    if (mono == null) continue;
+                    if (outline == null) continue;
                     v.getLocationOnScreen(iconLoc);
                     int w = v.getWidth();
                     int h = v.getHeight();
                     int side = Math.min(w, (int) (h * 0.70f));
                     int left = iconLoc[0] - plateLoc[0] + (w - side) / 2;
                     int top = iconLoc[1] - plateLoc[1];
-                    rendered.add(mono);
+                    rendered.add(outline);
+                    solids.add(solid);
                     rects.add(new int[]{left, top, side});
-                    iconBitmaps.add(mono);
+                    iconBitmaps.add(outline);
+                    iconViews.add(v);
                 } catch (Throwable ignored) {
                 }
             }
             if (rendered.isEmpty()) return;
             glassDrawable.setIcons(rendered, rects);
+            glassDrawable.setSolidIcons(solids);
+            updateFilledState();
             suppressHostIcons(icons);
             lastIconCount = icons.size();
             ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
