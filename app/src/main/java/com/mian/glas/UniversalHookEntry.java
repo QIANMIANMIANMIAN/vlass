@@ -2522,10 +2522,21 @@ public final class UniversalHookEntry {
         return false;
     }
 
+    private static final java.util.WeakHashMap<Activity, Long> LAST_INSTALL_AT =
+            new java.util.WeakHashMap<>();
+
     private static void installLater(Activity activity, TargetApp app, long... delays) {
         if (!matches(activity, app) || activity.getWindow() == null) return;
         View decor = activity.getWindow().getDecorView();
         if (decor == null) return;
+        // 宿主的 onLayout 会在每次布局回调里反复触发安装（时钟的 VBottomNavigationView 尤其频繁），
+        // 不设闸门就会每几毫秒新建一次适配器和玻璃视图，表现成底栏不停重建、卡顿。
+        synchronized (LAST_INSTALL_AT) {
+            Long last = LAST_INSTALL_AT.get(activity);
+            long now = SystemClock.uptimeMillis();
+            if (last != null && now - last < 500L) return;
+            LAST_INSTALL_AT.put(activity, now);
+        }
         for (long delay : delays) {
             decor.postDelayed(() -> UniversalGlassInstaller.install(activity, app), delay);
         }
