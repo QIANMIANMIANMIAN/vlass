@@ -335,6 +335,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     private boolean audited;
     private long lastIconSignature = Long.MIN_VALUE;
+    private String lastBackdropSource;
     private ViewGroup hierarchyHost;
     private final ViewGroup.OnHierarchyChangeListener hierarchyListener =
             new ViewGroup.OnHierarchyChangeListener() {
@@ -791,12 +792,25 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 return null;
             }
         }
-        // 归一化成纯 alpha 遮罩，颜色交给渲染层按选中态 tint（选中黑、未选中灰）。
+        // 归一化成纯 alpha 遮罩。
         Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
         wash.setColor(Color.WHITE);
         wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
         canvas.drawRect(0, 0, size, size, wash);
-        return hasPixels(bitmap) ? bitmap : null;
+        if (!hasPixels(bitmap)) return null;
+        // 统一光学尺寸：按实际内容外接框缩放到固定占位，选中/未选中一样大。
+        Bitmap normalized = normalizeMask(bitmap, size);
+        if (normalized == null) return null;
+        // 直接染成纯黑：不再依赖渲染层 tint，选中与否都是同一种黑。
+        Bitmap black = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas blackCanvas = new Canvas(black);
+        Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ink.setColor(Color.BLACK);
+        ink.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        blackCanvas.drawBitmap(normalized, 0f, 0f, ink);
+        if (normalized != bitmap) normalized.recycle();
+        bitmap.recycle();
+        return hasPixels(black) ? black : null;
     }
 
     /**
@@ -888,6 +902,38 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             return true;
         }
         return false;
+    }
+
+    /** 把遮罩按内容外接框等比缩放到固定占位（86%），保证不同状态图标视觉大小一致。 */
+    private static Bitmap normalizeMask(Bitmap source, int size) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        int[] pixels = new int[width * height];
+        source.getPixels(pixels, 0, width, 0, 0, width, height);
+        int minX = width, minY = height, maxX = -1, maxY = -1;
+        for (int y = 0; y < height; y++) {
+            int row = y * width;
+            for (int x = 0; x < width; x++) {
+                if ((pixels[row + x] >>> 24) <= 8) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (maxX < 0 || maxY < 0) return null;
+        int contentWidth = maxX - minX + 1;
+        int contentHeight = maxY - minY + 1;
+        float target = size * 0.86f;
+        float scale = Math.min(target / contentWidth, target / contentHeight);
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        matrix.setScale(scale, scale);
+        matrix.postTranslate((size - contentWidth * scale) / 2f, (size - contentHeight * scale) / 2f);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        canvas.drawBitmap(source, matrix, paint);
+        return out;
     }
 
     private static boolean hasPixels(Bitmap bitmap) {
@@ -1047,6 +1093,23 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             current = parent;
             if (current.getHeight() > dp(420f)) break;
         }
+    }
+
+    private static View firstScrollable(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            String name = child.getClass().getName();
+            if (name.contains("RecyclerView")
+                    || child instanceof android.widget.ScrollView
+                    || child instanceof android.widget.ListView) {
+                if (child.getWidth() > 0 && child.getHeight() > 0) return child;
+            }
+            if (child instanceof ViewGroup) {
+                View inner = firstScrollable((ViewGroup) child);
+                if (inner != null) return inner;
+            }
+        }
+        return null;
     }
 
     /** 找屏幕上某一点最顶层的可见 View（按绘制顺序，后画的在上）。 */
@@ -1272,18 +1335,42 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     @Override public float backdropSampleOffsetDp() {
-        // 应用商店底栏后面是窗口白底，往上取一屏内容才不会显示成白条。
-        return "vivo_app_store".equals(app.key) ? 56f : 0f;
+        return 0f;
     }
 
     @Override public View getBackdropSourceView() {
         // LiquidVivo 对相册固定用 gallery_tab_root 当取景页，底栏不在这个子树里，
         // 不会把底栏自己拍进取景纹理（否则会出现"透明/黑底"）。
+        View decor = decor();
         if ("vivo_gallery".equals(app.key)) {
             int id = activity.getResources().getIdentifier("gallery_tab_root", "id", app.packageName);
             if (id != 0) {
-                View root = decor() == null ? null : decor().findViewById(id);
+                View root = decor == null ? null : decor.findViewById(id);
                 if (root != null && root.isAttachedToWindow()) return root;
+            }
+        }
+        if ("vivo_app_store".equals(app.key)) {
+            // 商店底栏那条位置本身是一块白底（TabHost 的背板），采样屏幕永远是白。
+            // 参考 LiquidVivo 的 preferListBackdrop：改为采样页面内容本身（推荐页 pager / 列表），
+            // 玻璃里就是列表内容，不会出现白条。
+            String[] names = {"recommend_home_viewpager", "appstore_common_recyclerview"};
+            for (String name : names) {
+                int id = activity.getResources().getIdentifier(name, "id", app.packageName);
+                if (id == 0) continue;
+                View candidate = decor == null ? null : decor.findViewById(id);
+                if (candidate != null && candidate.isAttachedToWindow()
+                        && candidate.getWidth() > 0 && candidate.getHeight() > 0) {
+                    lastBackdropSource = name;
+                    return candidate;
+                }
+            }
+            View page = decor == null ? null : decor.findViewById(android.R.id.tabcontent);
+            if (page instanceof ViewGroup) {
+                View content = firstScrollable((ViewGroup) page);
+                if (content != null) {
+                    lastBackdropSource = "tabcontent";
+                    return content;
+                }
             }
         }
         return null;
