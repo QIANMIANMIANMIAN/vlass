@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
 
 import java.lang.ref.WeakReference;
 import java.util.Map;
@@ -60,6 +59,18 @@ final class VivoDockInstaller {
     /** 每个 DecorView 一份会话，避免同一次桌面启动重复挂玻璃。 */
     private static final Map<View, DockSession> SESSIONS = new WeakHashMap<>();
 
+    /**
+     * 熔断开关。
+     *
+     * 桌面是系统级进程，一旦我们的视图把宿主搞崩，用户整个手机都没法用
+     * （1.0.31 就是 Compose owner 缺失导致异常风暴，把桌面拖死）。
+     * 所以这里加一道硬保险：同一进程内连续失败达到阈值就**永久停用 Dock**，
+     * 让桌面回到原样，而不是反复尝试反复崩。
+     */
+    private static final int MAX_CONSECUTIVE_FAILURES = 3;
+    private static int consecutiveFailures = 0;
+    private static boolean disabled = false;
+
     private VivoDockInstaller() {}
 
     /**
@@ -73,6 +84,7 @@ final class VivoDockInstaller {
         View decor = activity.getWindow().getDecorView();
         if (decor == null) return;
 
+        if (disabled) return;
         try {
             DockSession session = SESSIONS.get(decor);
             if (session != null && session.isAlive()) {
@@ -98,11 +110,12 @@ final class VivoDockInstaller {
             DockSession created = new DockSession(activity, app, decor, plate, settings);
             created.mount();
             SESSIONS.put(decor, created);
+            consecutiveFailures = 0;
             ModuleLog.i(TAG, app.key + ": dock glass mounted"
                     + " plate=" + plate.getClass().getName()
                     + " " + plate.getWidth() + "x" + plate.getHeight());
         } catch (Throwable error) {
-            ModuleLog.w(TAG, app.key + ": dock install failed", error);
+            onFailure(error);
         }
     }
 
@@ -133,6 +146,25 @@ final class VivoDockInstaller {
      * 真机上 id=hotseat_background，但为了兼容不同 ROM/版本，先按 id 找，
      * 再按类名找，最后按“Hotseat 容器的第一个子节点”兜底。
      */
+    /**
+     * 失败处理：连续失败到阈值就熔断。
+     *
+     * 注意：这里只打一次完整堆栈，后续失败不再刷屏 —— 1.0.31 的日志里
+     * 同一个异常刷了几十屏，既拖慢主线程也让日志没法看。
+     */
+    private static void onFailure(Throwable error) {
+        consecutiveFailures++;
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            disabled = true;
+            ModuleLog.w(TAG, "dock disabled after " + consecutiveFailures
+                    + " consecutive failures; launcher restored to stock", error);
+        } else {
+            ModuleLog.w(TAG, "dock install failed ("
+                    + consecutiveFailures + "/" + MAX_CONSECUTIVE_FAILURES + "): "
+                    + (error == null ? "unknown" : error.toString()));
+        }
+    }
+
     private static View resolveDockPlate(Activity activity, View decor) {
         for (String name : DOCK_PLATE_IDS) {
             try {
@@ -230,8 +262,9 @@ final class VivoDockInstaller {
         private final WeakReference<View> plateRef;
         private MiuixDockGlassView glass;
         private TargetAppSettings settings;
-        private ViewTreeObserver.OnPreDrawListener tracker;
-        private ViewTreeObserver trackedObserver;
+        private View.OnLayoutChangeListener layoutListener;
+        private int lastIconCount = -1;
+        private boolean lastIconCountChanged = true;
         private boolean destroyed;
 
         DockSession(Activity activity, TargetApp app, View decor, View plate,
@@ -332,6 +365,75 @@ final class VivoDockInstaller {
             suppressHostPlate(plate);
 
             armTracker();
+            // 抓一次 Dock 图标做单色玻璃化（只在挂载时抓，不做每帧）
+            refreshIcons(plate);
+        }
+
+        /**
+         * 抓 Dock 里每个图标，压成单色剪影后下发。
+         *
+         * 只在「挂载 / 图标数量变化 / 布局尺寸变化」时调用，
+         * 绝不在每帧或轮询里跑 —— 这是 1.0.31 把桌面卡死的教训。
+         */
+        void refreshIcons(View plate) {
+            if (destroyed || glass == null || plate == null) return;
+            View iconHost = findIconHost(plate);
+            if (iconHost == null) return;
+            java.util.List<android.widget.ImageView> icons = new ArrayList<>();
+            collectIconViews(iconHost, icons);
+            if (icons.isEmpty()) return;
+            if (icons.size() == lastIconCount && !lastIconCountChanged) return;
+
+            Activity activity = activityRef.get();
+            if (activity == null) return;
+            int tint = resolveIconTint(activity);
+            java.util.List<android.graphics.Bitmap> rendered = new ArrayList<>(icons.size());
+            for (android.widget.ImageView iv : icons) {
+                android.graphics.Bitmap bmp = MonochromeIconInk.render(
+                        iv, activity.getResources(), tint);
+                if (bmp != null) rendered.add(bmp);
+            }
+            if (rendered.isEmpty()) return;
+            glass.setDockIcons(rendered, tint);
+            lastIconCount = icons.size();
+            lastIconCountChanged = false;
+            ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
+                    + " tint=" + Integer.toHexString(tint));
+        }
+
+        /** 图标由宿主的 HotseatCellLayout 承载；拿不到就退回整条 Hotseat。 */
+        private View findIconHost(View plate) {
+            View parent = plate.getParent() instanceof View ? (View) plate.getParent() : null;
+            if (parent == null) return null;
+            // 在 Hotseat 子树里找 HotseatCellLayout
+            View cell = findFirstOfClasses(parent, new String[]{HOTSEAT_CELL_LAYOUT});
+            return cell != null ? cell : parent;
+        }
+
+        /** 收集图标 ImageView，跳过不可见/无 drawable 的。 */
+        private void collectIconViews(View root, List<android.widget.ImageView> out) {
+            if (root == null) return;
+            if (root instanceof android.widget.ImageView) {
+                android.widget.ImageView iv = (android.widget.ImageView) root;
+                if (iv.getVisibility() == View.VISIBLE
+                        && iv.getDrawable() != null
+                        && iv.getWidth() > 0 && iv.getHeight() > 0) {
+                    out.add(iv);
+                }
+                return;
+            }
+            if (root instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) root;
+                for (int i = 0; i < g.getChildCount(); i++) collectIconViews(g.getChildAt(i), out);
+            }
+        }
+
+        /** 深色壁纸配白色剪影，浅色壁纸配黑色剪影。 */
+        private int resolveIconTint(Activity activity) {
+            int mode = activity.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            boolean dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            return dark ? 0xFFFFFFFF : 0xFF000000;
         }
 
         void applySettings(TargetAppSettings next) {
@@ -340,7 +442,13 @@ final class VivoDockInstaller {
             if (glass != null) glass.applySettings(toGlassSettings(next));
         }
 
-        /** 每帧之前：跟随垫子的几何 + 持续压制宿主底板。 */
+        /**
+         * 安装期/设置变更时的一次性同步（**不是**每帧调用）。
+         *
+         * 注意不再在这里 setBackdropSourceView：取景源在 mount 时设一次就够，
+         * 每次重复设置会让 BitmapBackdropManager.setSource() 走 detach/attach 分支，
+         * 那是几十毫秒级的开销。
+         */
         void sync() {
             if (destroyed) return;
             View plate = plateRef.get();
@@ -350,10 +458,7 @@ final class VivoDockInstaller {
                 return;
             }
             suppressHostPlate(plate);
-            if (glass != null) {
-                glass.syncGeometry(plate);
-                glass.setBackdropSourceView(decorRef.get());
-            }
+            if (glass != null) glass.syncGeometry(plate);
         }
 
         /**
@@ -374,39 +479,61 @@ final class VivoDockInstaller {
             }
         }
 
-        /** 用 preDraw 跟帧：桌面滑动/拖拽时垫子会动，玻璃必须跟着。 */
+        /**
+         * 只在**布局变化**时同步，不用 preDraw 每帧回调。
+         *
+         * 1.0.31 用 OnPreDrawListener 每帧 sync()，而 sync() 会调 glass.syncGeometry()
+         * → markDirty() + setBackdropSourceView()。桌面一旦开始持续重绘
+         * （图标动画、壁纸、下拉），这就变成每帧一次几何比对 + 取景脏标记，
+         * 直接把桌面拖到卡死。
+         *
+         * 现在改成：
+         *  - OnLayoutChangeListener：只有尺寸/位置真的变了才做工作
+         *  - 位置跟随用平移而不是每帧读坐标
+         */
         private void armTracker() {
             View plate = plateRef.get();
-            View decor = decorRef.get();
-            if (plate == null || decor == null) return;
-            final ViewTreeObserver observer = decor.getViewTreeObserver();
-            if (!observer.isAlive()) return;
-            if (trackedObserver == observer && tracker != null) return;
-            trackedObserver = observer;
-            tracker = new ViewTreeObserver.OnPreDrawListener() {
-                @Override public boolean onPreDraw() {
-                    if (destroyed) return true;
+            if (plate == null) return;
+            if (layoutListener != null) {
+                try { plate.removeOnLayoutChangeListener(layoutListener); } catch (Throwable ignored) {}
+                layoutListener = null;
+            }
+            final View tracked = plate;
+            layoutListener = new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                                     int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    if (destroyed) return;
+                    // 只有真实变化才处理；桌面每秒可能触发几十次无变化回调。
+                    if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom) {
+                        return;
+                    }
                     try {
-                        sync();
+                        syncOnLayoutChanged(tracked);
                     } catch (Throwable ignored) {
                     }
-                    return true;
                 }
             };
-            observer.addOnPreDrawListener(tracker);
+            plate.addOnLayoutChangeListener(layoutListener);
+        }
+
+        /** 布局变化时的轻量同步：比对尺寸，必要时重抓图标。 */
+        private void syncOnLayoutChanged(View plate) {
+            if (destroyed || glass == null || plate == null) return;
+            glass.syncGeometry(plate);
+            refreshIcons(plate);
         }
 
         void destroy() {
             if (destroyed) return;
             destroyed = true;
             try {
-                if (tracker != null && trackedObserver != null && trackedObserver.isAlive()) {
-                    trackedObserver.removeOnPreDrawListener(tracker);
+                View plate = plateRef.get();
+                if (plate != null && layoutListener != null) {
+                    plate.removeOnLayoutChangeListener(layoutListener);
                 }
             } catch (Throwable ignored) {
             }
-            tracker = null;
-            trackedObserver = null;
+            layoutListener = null;
             try {
                 if (glass != null) {
                     glass.dispose();

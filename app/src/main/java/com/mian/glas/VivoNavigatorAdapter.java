@@ -308,19 +308,89 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     /** 当前宿主“最应该被模块接管”的那条栏；null 表示没有更优选择。 */
+    /**
+     * 当前宿主“最应该被模块接管”的那条栏；null 表示没有更优选择。
+     *
+     * ============ 1.0.32：改成按几何找，不再依赖 id ============
+     *
+     * 真机日志（1.0.31）证明按 id 找不到：
+     *     vivo_app_store: bar=android.widget.TabWidget id=android:tabs
+     *     vivo_app_store: tabs=2
+     * 从头到尾一次都没变成 v_bottom_navigation。
+     *
+     * 原因是那条栏由 ViewStub 展开，模块 resolve 的时刻它还不存在；
+     * 而模块一旦缓存了 TabWidget 就再也不会重新选（旧 preferredBar 也依赖同一个 id）。
+     *
+     * home_page_root_view 的真实结构（res/-kJ.xml）：
+     *   • tab_container  (alignParentBottom)  里面装 TabWidget ← 我们误绑的这条
+     *   • v_bottom_navigation (alignParentBottom, 由 ViewStub 展开，vIsCardStyle=true)
+     *     ↑ 它贴在同样的底部，且绘制在 TabWidget 之上，所以"用户看到的底栏"是它
+     *
+     * 所以改成：**扫描 decor 里所有贴在底部、可见、且宽度接近半屏以上的栏**，
+     * 取最靠底/最靠上的那个（绘制顺序靠后 = 更靠近用户）。
+     * 这样不管 ViewStub 何时展开都能找到，也不再依赖混淆后的 id 名。
+     */
     private View preferredBar() {
-        switch (app.key) {
-            case "vivo_app_store": {
-                // 见 resolveBar() 里对 home_page_root_view 的结构说明：
-                // v_bottom_navigation 才是真正显示在底部的那条，TabWidget 是被它盖住的旧栏。
-                View nav = preferVisibleNav(findId("v_bottom_navigation"));
-                if (nav == null) return null;
-                // 必须有宽度才算“展开完成”，否则会在一展开就换、连着自己抖动。
-                if (nav.getWidth() <= 0 || nav.getHeight() <= 0) return null;
-                return nav;
+        if (!"vivo_app_store".equals(app.key)) return null;
+        View decor = decor();
+        if (decor == null) return null;
+        View best = findBottomBarByGeometry(decor);
+        if (best == null) return null;
+        if (best == cachedBar) return null;
+        // 必须已经量到尺寸，否则会在一展开就换、自己抖动。
+        if (best.getWidth() <= 0 || best.getHeight() <= 0) return null;
+        return best;
+    }
+
+    /**
+     * 按几何找"真正的底部栏"：贴在屏幕底部、可见、宽度≥半屏、高度≤180dp 的容器。
+     * 多个命中时取屏幕 Y 最大（最靠下）的那个；同一 Y 取绘制顺序更靠后的（更上层）。
+     */
+    private View findBottomBarByGeometry(View decor) {
+        List<View> all = new ArrayList<>(512);
+        walk(decor, all);
+        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int minHeight = dp(48f);
+        int maxHeight = dp(180f);
+        int[] location = new int[2];
+        View best = null;
+        int bestTop = Integer.MIN_VALUE;
+        for (View view : all) {
+            if (view == decor) continue;
+            if (!(view instanceof ViewGroup)) continue;
+            if (!view.isAttachedToWindow() || !view.isShown()) continue;
+            if (view.getVisibility() != View.VISIBLE) continue;
+            int w = view.getWidth();
+            int h = view.getHeight();
+            if (w < screenWidth * 0.5f) continue;
+            if (h < minHeight || h > maxHeight) continue;
+            String name = view.getClass().getName();
+            // 只认这三类：VBottomNavigationView / TabWidget / 它们的包裹容器
+            boolean navLike = name.endsWith("VBottomNavigationView")
+                    || name.endsWith("VBottomNavigationShadow")
+                    || "android.widget.TabWidget".equals(name)
+                    || entryNameOf(view).contains("bottom_navigation")
+                    || entryNameOf(view).contains("tab_container");
+            if (!navLike) continue;
+            view.getLocationOnScreen(location);
+            int top = location[1];
+            // 必须贴在屏幕底部（下缘在屏幕下 1/4 内）
+            if (top + h < screenHeight * 0.75f) continue;
+            if (top > bestTop) {
+                bestTop = top;
+                best = view;
             }
-            default:
-                return null;
+        }
+        return best;
+    }
+
+    private String entryNameOf(View view) {
+        if (view == null || view.getId() == View.NO_ID) return "";
+        try {
+            return activity.getResources().getResourceEntryName(view.getId());
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 
@@ -1204,31 +1274,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
-    /**
-     * 时钟的 NavigationBarFakeView：宿主的“假底栏”替身，声明在 tabLayout 之后，
-     * 会盖在真底栏和我们的玻璃之上。它没有实际功能（真正的页签在 tabLayout 里），
-     * 所以直接 GONE 最干净；同时清背景兜底，防止宿主把它设回 VISIBLE。
-     */
-    private void hideClockFakeView() {
-        View decor = decor();
-        if (decor == null) return;
-        try {
-            int id = activity.getResources().getIdentifier(
-                    "navigation_fake_view", "id", app.packageName);
-            if (id == 0) return;
-            View fake = decor.findViewById(id);
-            if (fake == null) return;
-            if (fake.getVisibility() != View.GONE) fake.setVisibility(View.GONE);
-            if (fake.getBackground() != null) fake.setBackground(null);
-            if (fake instanceof ViewGroup && ((ViewGroup) fake).getForeground() != null) {
-                ((ViewGroup) fake).setForeground(null);
-            }
-            if (fake.getElevation() != 0f) fake.setElevation(0f);
-            VivoMaterialSuppressor.suppress(fake);
-        } catch (Throwable ignored) {
-        }
-    }
-
     /** 文件管理底栏上方的「已用 xx GB」占据底栏位置，必须一起去掉。 */
     private void hideStorageHint(View bar) {
         View decor = decor();
@@ -1282,26 +1327,9 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 clearVivoNavCard();
             }
             if ("vivo_clock".equals(app.key)) {
-                // ==== 真实结构（解包 com.android.BBKClock 8.0.3.13 的 res/layout/activity_timer.xml）====
-                //
-                //   ConstraintLayout
-                //     ├─ FrameLayout  fl_fragment_container   (0x7f090189) 0dp，撑满
-                //     ├─ VBottomNavigationView tabLayout      (0x7f0903c0) match_parent × wrap_content
-                //     ├─ ViewStub     vs_markup_view          (0x7f0904d3)
-                //     └─ NavigationBarFakeView navigation_fake_view (0x7f09027b)
-                //                                        match_parent × wrap_content   ← 最后声明
-                //
-                // 关键：NavigationBarFakeView 是 ConstraintLayout 的**最后一个子节点**，
-                // 所以它绘制在 tabLayout **之上**，而且宽度是 match_parent。
-                // 之前只把它 "清背景 + alpha=0"（killNamedPlate），但：
-                //   · 宿主自己会重设它的背景（它就是用来扮假底栏的）
-                //   · 它依然占着触摸区域，覆盖在玻璃药丸上
-                // 结果就是时钟的底栏既有多余的灰/白层，点击也不正常 —— 也就是“时钟底栏要重做”。
-                // 这里直接把它 GONE 掉，让位给玻璃。
-                hideClockFakeView();
-                // tabLayout 是 match_parent 全宽，玻璃药丸只有 tabs*76dp 宽，
-                // 左右两侧会漏出宿主自己的行背景/分割线，一并清掉。
-                clearFullWidthBottomBand(bar);
+                // 时钟走专用实现（1.0.32 重写），不再在这里堆补丁。
+                // 详见 VivoClockBar：一次清干净，之后只在布局变化时重做，不做每帧压制。
+                VivoClockBar.normalize(activity, bar);
             }
             if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
 
@@ -1358,51 +1386,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
             current = parent;
             if (current.getHeight() > dp(420f)) break;
-        }
-    }
-
-    /**
-     * 把"底栏所在那一整条水平带"里的宿主装饰全部清掉（背景、前景、图片、分割线、elevation）。
-     *
-     * 为什么需要单独一个方法：玻璃药丸是居中的固定宽度，而有些宿主的原生底栏是
-     * fill_parent 全宽（时钟的 tabLayout、商店的 tab_container）。只把底栏自己置透明，
-     * 药丸左右两侧依旧会露出宿主的行背景，视觉上就成了"底栏没对齐/有两种底"。
-     *
-     * 判定非常克制：只看与底栏垂直重叠、横向铺满半屏以上、高度不超过 160dp 的兄弟/祖先，
-     * 不会碰页面内容。
-     */
-    private void clearFullWidthBottomBand(View bar) {
-        if (bar == null) return;
-        View decor = decor();
-        if (decor == null) return;
-        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        int[] barLocation = new int[2];
-        bar.getLocationOnScreen(barLocation);
-        int barTop = barLocation[1];
-        int barBottom = barTop + Math.max(1, bar.getHeight());
-        List<View> all = new ArrayList<>(256);
-        walk(decor, all);
-        int[] viewLocation = new int[2];
-        for (View view : all) {
-            if (view == bar || view == decor) continue;
-            if (view.getVisibility() != View.VISIBLE) continue;
-            if (view.getWidth() < screenWidth * 0.9f) continue;
-            if (view.getHeight() <= 0 || view.getHeight() > dp(160f)) continue;
-            if (isContentRoot(view)) continue;
-            view.getLocationOnScreen(viewLocation);
-            int top = viewLocation[1];
-            int bottom = top + view.getHeight();
-            int overlap = Math.min(bottom, barBottom) - Math.max(top, barTop);
-            if (overlap <= 0) continue;
-            if (view.getBackground() != null) view.setBackground(null);
-            if (view instanceof android.widget.ImageView) {
-                ((android.widget.ImageView) view).setImageDrawable(null);
-            }
-            if (view instanceof ViewGroup && ((ViewGroup) view).getForeground() != null) {
-                ((ViewGroup) view).setForeground(null);
-            }
-            if (view.getElevation() != 0f) view.setElevation(0f);
-            VivoMaterialSuppressor.suppress(view);
         }
     }
 
@@ -1618,8 +1601,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     // VBottomNavigationView 会在每次 uiMode/主题/模糊状态变化时重新 applyBgMode，
                     // 白卡随时可能被宿主自己画回来。这里每帧压一次（纯反射+判空，成本可忽略）。
                     clearVivoNavCard();
-                    // 时钟的假底栏也会被宿主设回可见，同样每帧压一次。
-                    if ("vivo_clock".equals(app.key)) hideClockFakeView();
+                    // 时钟不再每帧压制：VivoClockBar 只在布局变化时重做一次。
+                    // （1.0.31 在这里每帧调 hideClockFakeView，是时钟卡顿的来源之一。）
                     View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
                     if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
                         VivoMaterialSuppressor.suppress(parent);
