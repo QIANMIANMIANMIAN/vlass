@@ -78,10 +78,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                // 应用商店顶部栏目条也是 TabWidget，直接按 TabView 分组找真正的底栏。
-                found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
+                // 应用商店真正的底栏就是 TabHost 里 id=android:id/tabs 的那个 TabWidget，
+                // 按类名扫会先撞上顶部的栏目条，页签数就永远是 2。
+                found = findId("tabs");
+                if (!(found instanceof android.widget.TabWidget)) {
+                    found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
+                }
                 if (found == null) found = lowestOfClass(ANDROID_TAB_WIDGET);
-                if (found == null) found = findId("tabs");
                 break;
             case "vivo_notes":
                 found = barFromTabItems("com.android.notes.widget.navigation.NavigationItemView");
@@ -285,13 +288,64 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     @Override public boolean post() { return false; }
 
+    private int lastSelectedIndex = -1;
+
+    /**
+     * OriginOS 的页签并不都通过 View.isSelected() 暴露选中态（LiquidVivo 也是这么处理的）：
+     *  - 笔记：CustomNavigationView.getCurTabIndex()，返回值对到页签的 tag；
+     *  - 应用商店：TabHost.getCurrentTab()；
+     * 其余宿主退回视图状态扫描，并保留上一次的结果，避免颜色/高亮在 -1 与真实值之间跳。
+     */
     @Override public int detectSelectedIndex() {
         refresh();
-        for (int i = 0; i < tabs.size(); i++) {
-            if (selected(tabs.get(i))) return i;
+        if (tabs.isEmpty()) return lastSelectedIndex;
+        if ("vivo_notes".equals(app.key)) {
+            Integer current = invokeIndex(navigation(), "getCurTabIndex");
+            if (current != null) {
+                for (int i = 0; i < tabs.size(); i++) {
+                    Object tag = tabs.get(i).getTag();
+                    if (tag instanceof Integer && ((Integer) tag).intValue() == current.intValue()) {
+                        lastSelectedIndex = i;
+                        return i;
+                    }
+                }
+                if (current >= 0 && current < tabs.size()) {
+                    lastSelectedIndex = current;
+                    return current;
+                }
+            }
         }
-        return -1;
+        if ("vivo_app_store".equals(app.key)) {
+            View decor = decor();
+            View host = decor == null ? null : decor.findViewById(android.R.id.tabhost);
+            if (host instanceof android.widget.TabHost) {
+                int current = ((android.widget.TabHost) host).getCurrentTab();
+                if (current >= 0 && current < tabs.size()) {
+                    lastSelectedIndex = current;
+                    return current;
+                }
+            }
+        }
+        for (int i = 0; i < tabs.size(); i++) {
+            if (selected(tabs.get(i))) {
+                lastSelectedIndex = i;
+                return i;
+            }
+        }
+        return lastSelectedIndex;
     }
+
+    private static Integer invokeIndex(Object target, String method) {
+        if (target == null) return null;
+        try {
+            Object value = target.getClass().getMethod(method).invoke(target);
+            return value instanceof Integer ? (Integer) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Override public boolean preserveLastBackdropOnBlankFrame() { return true; }
 
     private static boolean selected(View view) {
         if (view == null) return false;
@@ -462,9 +516,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                         ? state.newDrawable(activity.getResources()).mutate() : drawable;
                 copy.clearColorFilter();
                 copy.setAlpha(255);
-                int inset = Math.round(2f * activity.getResources().getDisplayMetrics().density);
-                copy.setBounds(inset, inset, size - inset, size - inset);
-                copy.draw(canvas);
+                drawFitted(canvas, copy, size);
             } else {
                 float scale = Math.min((float) size / width, (float) size / height);
                 canvas.save();
@@ -481,6 +533,31 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 按图标自身宽高比把它画进 size×size 的方格中间。
+     * 之前直接 setBounds(0,0,size,size) 会把不是正方形的图标拉扁，
+     * 看起来就是"图标样子不对/被吞了"。
+     */
+    private static void drawFitted(Canvas canvas, Drawable drawable, int size) {
+        int intrinsicWidth = drawable.getIntrinsicWidth();
+        int intrinsicHeight = drawable.getIntrinsicHeight();
+        int inset = Math.round(size * 0.06f);
+        int box = size - inset * 2;
+        int left = inset;
+        int top = inset;
+        int width = box;
+        int height = box;
+        if (intrinsicWidth > 0 && intrinsicHeight > 0) {
+            float scale = Math.min((float) box / intrinsicWidth, (float) box / intrinsicHeight);
+            width = Math.max(1, Math.round(intrinsicWidth * scale));
+            height = Math.max(1, Math.round(intrinsicHeight * scale));
+            left = (size - width) / 2;
+            top = (size - height) / 2;
+        }
+        drawable.setBounds(left, top, left + width, top + height);
+        drawable.draw(canvas);
     }
 
     private static ImageView iconViewOf(View view) {
@@ -516,8 +593,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             Canvas canvas = new Canvas(bitmap);
             copy.clearColorFilter();
             copy.setAlpha(255);
-            copy.setBounds(0, 0, size, size);
-            copy.draw(canvas);
+            drawFitted(canvas, copy, size);
             // 归一化成纯 alpha 遮罩：颜色交给渲染层 tint，选中时自动变黑，不会再出现灰/黑跳变。
             Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
             wash.setColor(Color.WHITE);
@@ -547,6 +623,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
             clearChrome(bar);
+            VivoMaterialSuppressor.suppressBar(activity, bar, 400f, chromeIds(), app.packageName);
+            armFrameSuppressor();
         } catch (Throwable ignored) {}
     }
 
@@ -587,10 +665,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             if (bar instanceof android.widget.TabWidget) {
                 ((android.widget.TabWidget) bar).setStripEnabled(false);
             }
+            if ("vivo_app_store".equals(app.key)) {
+                View decor = decor();
+                View tabHost = decor == null ? null : decor.findViewById(android.R.id.tabhost);
+                if (tabHost != null) {
+                    if (tabHost.getBackground() != null) tabHost.setBackground(null);
+                    VivoMaterialSuppressor.suppress(tabHost);
+                }
+            }
             if (bar.getAlpha() != 0f) bar.setAlpha(0f);
 
             View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
-            if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(320f)) {
+            if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
                 if (parent.getBackground() != null) parent.setBackground(null);
                 if (parent instanceof ViewGroup) {
                     ViewGroup group = (ViewGroup) parent;
@@ -684,6 +770,50 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return false;
     }
 
+    /** 各宿主承载底栏材质的容器 id（来自 LiquidVivo 的 clearChrome 列表）。 */
+    private String[] chromeIds() {
+        switch (app.key) {
+            case "vivo_app_store":
+                return new String[]{"tabhost", "bottom_bg", "tab_container_line"};
+            case "vivo_notes":
+                return new String[]{"nav_container", "navigation"};
+            case "vivo_file_manager":
+                return new String[]{"bottom_navigation", "navigation"};
+            case "vivo_gallery":
+                return new String[]{"gallery_bottom_bar_container"};
+            case "vivo_contacts":
+                return new String[]{"bottom_navigation", "navigation"};
+            default:
+                return new String[]{"navigation"};
+        }
+    }
+
+    /**
+     * 宿主每次 layout 都会把 material alpha 写回 1，所以必须每帧压一次；
+     * 这里只做反射归零，不碰布局，成本可以忽略。
+     */
+    private void armFrameSuppressor() {
+        if (frameSuppressorArmed) return;
+        View decor = decor();
+        if (decor == null) return;
+        frameSuppressorArmed = true;
+        decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                View bar = cachedBar;
+                if (bar != null && bar.isAttachedToWindow()) {
+                    VivoMaterialSuppressor.suppress(bar);
+                    View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+                    if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(400f)) {
+                        VivoMaterialSuppressor.suppress(parent);
+                    }
+                }
+                return true;
+            }
+        });
+    }
+
+    private boolean frameSuppressorArmed;
+
     private float dp(float value) {
         return value * activity.getResources().getDisplayMetrics().density;
     }
@@ -694,6 +824,19 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         // 只把原底栏整体移出屏幕，保留它的测量尺寸与点击链；再配合 alpha=0 消除残留黑线。
         if (bar != null) plan.offscreen(bar);
         return plan;
+    }
+
+    @Override public View getBackdropSourceView() {
+        // LiquidVivo 对相册固定用 gallery_tab_root 当取景页，底栏不在这个子树里，
+        // 不会把底栏自己拍进取景纹理（否则会出现"透明/黑底"）。
+        if ("vivo_gallery".equals(app.key)) {
+            int id = activity.getResources().getIdentifier("gallery_tab_root", "id", app.packageName);
+            if (id != 0) {
+                View root = decor() == null ? null : decor().findViewById(id);
+                if (root != null && root.isAttachedToWindow()) return root;
+            }
+        }
+        return null;
     }
 
     @Override public boolean isNavigationVisible() {

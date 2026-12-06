@@ -32,7 +32,6 @@
         <package android:name="com.android.BBKClock" />
         <package android:name="com.android.filemanager" />
         <package android:name="com.bbk.appstore" />
-        <package android:name="com.android.bbkmusic" />
         <package android:name="com.android.notes" />
         <package android:name="com.android.mms" />
         <package android:name="com.android.calendar" />

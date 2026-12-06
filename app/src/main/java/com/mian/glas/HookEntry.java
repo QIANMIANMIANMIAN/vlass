@@ -313,9 +313,17 @@ public final class HookEntry extends XposedModule {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity activity = (Activity) param.thisObject;
-                if (!MAIN_ACTIVITY.equals(activity.getClass().getName())) return;
                 if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof MotionEvent)) return;
                 MotionEvent event = (MotionEvent) param.args[0];
+                if (TargetApp.fromPackage(activity.getPackageName()) != null) {
+                    // 相册大图页滑动后取景源会被重建；每次手势结束都补一次取景刷新。
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                        UniversalGlassInstaller.refreshBackdropAfterGesture(activity);
+                    }
+                    return;
+                }
+                if (!MAIN_ACTIVITY.equals(activity.getClass().getName())) return;
                 trackEdgeBackGesture(activity, event);
             }
         });

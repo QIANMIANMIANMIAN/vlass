@@ -3736,7 +3736,19 @@ public final class UniversalGlassInstaller {
                 }
                 state.nav.startRealtimeBackdropRefresh();
                 state.nav.refreshBackdropSoon();
-            } else {
+                // 重新显示的那一帧宿主内容还没画完，单次刷新会取到空帧；
+                // 这里补几拍，等新内容真正上屏后重建取景。
+                final MiuixGlassNavView nav = state.nav;
+                for (long delay : new long[]{80L, 240L, 600L, 1200L}) {
+                    nav.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (nav.getVisibility() == View.VISIBLE) nav.refreshBackdropSoon();
+                        }
+                    }, delay);
+                }
+            } else if (!state.app.key.startsWith("vivo_")) {
+                // vivo 宿主（尤其相册）在小图/大图之间切换时不会重建取景，暂停后拿不回来；
+                // 这里只隐藏视图，采集链保持工作。
                 state.nav.pauseBackdropCapture();
             }
         }
@@ -4005,6 +4017,23 @@ public final class UniversalGlassInstaller {
         }
         if (isUsable(activity)) {
             activity.getWindow().getDecorView().postDelayed(() -> install(activity, app), 48L);
+        }
+    }
+
+    private static final Map<Activity, Long> LAST_GESTURE_REFRESH = new WeakHashMap<>();
+
+    /** 宿主手势结束后补一次取景刷新（相册从大图页返回时取景源会失效）。 */
+    public static void refreshBackdropAfterGesture(Activity activity) {
+        if (activity == null) return;
+        long now = SystemClock.uptimeMillis();
+        Long last = LAST_GESTURE_REFRESH.get(activity);
+        if (last != null && now - last < 200L) return;
+        LAST_GESTURE_REFRESH.put(activity, now);
+        try {
+            State state = getState(activity);
+            if (state == null || state.nav == null) return;
+            state.nav.refreshBackdropSoon();
+        } catch (Throwable ignored) {
         }
     }
 
