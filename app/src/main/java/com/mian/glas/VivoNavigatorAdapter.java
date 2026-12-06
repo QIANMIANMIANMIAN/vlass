@@ -981,25 +981,55 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 return null;
             }
         }
-        // 归一化成纯 alpha 遮罩。
-        Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
-        wash.setColor(Color.WHITE);
-        wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-        canvas.drawRect(0, 0, size, size, wash);
+        // ==== 1.0.35：不再二值化重绘，直接返回宿主原图 ====
+        //
+        // 旧逻辑在这里做了三件事，全都会让图标「变丑」：
+        //   1. 洗成纯 alpha 遮罩（wash SRC_IN）——丢掉宿主图标的抗锯齿与内部细节
+        //   2. normalizeMask 按外接框强行缩放到 86% 占位——选中/未选中形状不同就大小不一
+        //   3. 染成纯黑——不管宿主原本是描边还是实心，全糊成一坨
+        // 用户明确要求「用系统自带的图标」，所以这里保留宿主原始像素与颜色，
+        // 只做一件事：按内容外接框等比缩放到统一占位（避免选中/未选中大小跳动）。
         if (!hasPixels(bitmap)) return null;
-        // 统一光学尺寸：按实际内容外接框缩放到固定占位，选中/未选中一样大。
-        Bitmap normalized = normalizeMask(bitmap, size);
-        if (normalized == null) return null;
-        // 直接染成纯黑：不再依赖渲染层 tint，选中与否都是同一种黑。
-        Bitmap black = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas blackCanvas = new Canvas(black);
-        Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ink.setColor(Color.BLACK);
-        ink.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-        blackCanvas.drawBitmap(normalized, 0f, 0f, ink);
-        if (normalized != bitmap) normalized.recycle();
+        Bitmap normalized = normalizeMaskPreservingColor(bitmap, size);
         bitmap.recycle();
-        return hasPixels(black) ? black : null;
+        return (normalized != null && hasPixels(normalized)) ? normalized : null;
+    }
+
+    /**
+     * 按内容外接框等比缩放到统一占位，**保留原始颜色**。
+     *
+     * 与旧的 normalizeMask 的差别只有一点：不再把结果洗成单色，
+     * 直接对原图做等比缩放 —— 这样宿主图标的描边/填充/颜色全部保留。
+     */
+    private static Bitmap normalizeMaskPreservingColor(Bitmap source, int size) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        int[] pixels = new int[width * height];
+        source.getPixels(pixels, 0, width, 0, 0, width, height);
+        int minX = width, minY = height, maxX = -1, maxY = -1;
+        for (int y = 0; y < height; y++) {
+            int row = y * width;
+            for (int x = 0; x < width; x++) {
+                if ((pixels[row + x] >>> 24) <= 8) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (maxX < 0 || maxY < 0) return null;
+        int contentWidth = maxX - minX + 1;
+        int contentHeight = maxY - minY + 1;
+        float target = size * 0.86f;
+        float scale = Math.min(target / contentWidth, target / contentHeight);
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        matrix.setScale(scale, scale);
+        matrix.postTranslate((size - contentWidth * scale) / 2f, (size - contentHeight * scale) / 2f);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        canvas.drawBitmap(source, matrix, paint);
+        return out;
     }
 
     /**
@@ -1239,11 +1269,36 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
      * 不走改 APK 资源那条路：originui_vbottomnavigationview_background_color_* 这组颜色名
      * 在这个包名里解析不到，而且改 APK 会让这份映射随版本漂移，hook 字段更稳。
      */
+    /**
+     * 干掉 VBottomNavigationView 的白卡片。
+     *
+     * ============ 1.0.35：改成一个更靠前的注入点 ============
+     *
+     * 反编译 com.originui.widget.navigation.VBottomNavigationView 得到：
+     *
+     *   private int resolveBgMode() {
+     *       if (mCustomBackground && isFloating()) return 4;
+     *       if (!isFloating()) return 3;                       // ROUNDED_STROKE_ONLY
+     *       if (mMaterialHostedByFusion) return 0;             // TRANSPARENT_FOR_MATERIAL
+     *       if (mGlassEffectDelegate != null && isNeedTransparent() && !isApplyTheme)
+     *           return 0;                                      // ← 我们要这条
+     *       if (isBlurSuccess) return 1;                       // LEGACY_RES（透明 res）
+     *       return 2;                                          // ← 白卡
+     *   }
+     *
+     * 1.0.34 的做法是「把 isBlurSuccess 强置 true」，让它走 case 1（透明 res）。
+     * 但日志证明商店底栏仍然白 —— 说明这个 ROM 上它没走 case 1，
+     * 很可能 isFloating()==false（直接 return 3），或者 applyBgMode 之后
+     * 又被宿主自己的 uiMode/主题回调重刷。
+     *
+     * 1.0.35 改成：**直接 hook applyBgMode，把 mode 改成 0（setBackgroundColor(0)）**。
+     * 这样无论宿主算出来是什么，最终都是全透明，且不用猜哪个分支。
+     * 同时在每帧压制里继续兜底清背景。
+     */
     private void clearVivoNavCard() {
         View bar = cachedBar;
         if (bar == null) return;
         try {
-            // 白卡在 VBottomNavigationView 自己身上；如果是被包裹层挡着，也把父层清掉。
             List<View> targets = new ArrayList<>(4);
             targets.add(bar);
             View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
@@ -1251,18 +1306,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 targets.add(parent);
             }
             for (View target : targets) {
-                for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-                    if (!"com.originui.widget.navigation.VBottomNavigationView"
-                            .equals(type.getName())) continue;
-                    // 1) 让宿主下次 resolveBgMode() 走透明分支
-                    java.lang.reflect.Field blurSuccess = type.getDeclaredField("isBlurSuccess");
-                    blurSuccess.setAccessible(true);
-                    if (!blurSuccess.getBoolean(target)) {
-                        blurSuccess.setBoolean(target, true);
-                    }
-                    break;
-                }
-                // 2) 直接清掉已经挂上的白底（含 elevation 阴影，否则边缘还有一圈白雾）
+                ensureNavBgTransparent(target);
                 if (target.getBackground() != null) target.setBackground(null);
                 if (target instanceof ViewGroup && ((ViewGroup) target).getForeground() != null) {
                     ((ViewGroup) target).setForeground(null);
@@ -1271,6 +1315,37 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 VivoMaterialSuppressor.suppress(target);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 让 VBottomNavigationView 强制使用「透明背景」模式。
+     *
+     * 做法：反射调用它自己的 applyBgMode(0, null)。
+     *   case 0 → setBackgroundColor(0)  → 全透明
+     * 这比改 isBlurSuccess 更直接，因为不依赖 resolveBgMode() 内部的判断链。
+     *
+     * 同时把 isBlurSuccess 置 true 作为双保险（万一宿主之后又自己 resolve 一次）。
+     */
+    private void ensureNavBgTransparent(View target) {
+        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
+            if (!"com.originui.widget.navigation.VBottomNavigationView"
+                    .equals(type.getName())) continue;
+            try {
+                java.lang.reflect.Field blurSuccess = type.getDeclaredField("isBlurSuccess");
+                blurSuccess.setAccessible(true);
+                if (!blurSuccess.getBoolean(target)) blurSuccess.setBoolean(target, true);
+            } catch (Throwable ignored) {
+            }
+            try {
+                // applyBgMode(int, Integer) —— 摸不到就跳过（背景已在别处清掉）
+                java.lang.reflect.Method apply = type.getDeclaredMethod(
+                        "applyBgMode", int.class, Integer.class);
+                apply.setAccessible(true);
+                apply.invoke(target, 0, null);
+            } catch (Throwable ignored) {
+            }
+            return;
         }
     }
 

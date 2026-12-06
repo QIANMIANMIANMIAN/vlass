@@ -53,8 +53,6 @@ final class VivoDockInstaller {
             "com.bbk.launcher2.ui.hotseat.NinePatchInsideBlurView",
             "com.bbk.launcher2.ui.link.NinePatchInsideBlurView",
     };
-    /** Dock 图标容器的类名，用来确认几何是否已经稳定。 */
-    private static final String HOTSEAT_CELL_LAYOUT = "com.bbk.launcher2.ui.hotseat.HotseatCellLayout";
     private static final String HOTSEAT_CLASS = "com.bbk.launcher2.ui.hotseat.Hotseat";
 
     /** 每个 DecorView 一份会话，避免同一次桌面启动重复挂玻璃。 */
@@ -265,6 +263,8 @@ final class VivoDockInstaller {
         private TargetAppSettings settings;
         private View.OnLayoutChangeListener layoutListener;
         private int lastIconCount = -1;
+        private boolean plateDrawingSuppressed = false;
+        private boolean emptyLogged = false;
         private boolean lastIconCountChanged = true;
         private boolean destroyed;
 
@@ -304,54 +304,46 @@ final class VivoDockInstaller {
             glass.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
-            // ==== 为什么不挂进 Hotseat ====
-            // Hotseat 里有一个 T5(View, int) 的递归方法：它会遍历自己所有子孙，
-            // 对每个节点做强制类型转换 b.a：
-            //     b.a item = (b.a) group.getChildAt(i);   // 不加 instanceof 保护
-            // 我们往里塞一个普通 View（MiuixDockGlassView）就会触发
-            // ClassCastException，直接把桌面崩掉。
-            // 所以玻璃挂到 Hotseat 的**父容器**里，与 Hotseat 同级：
-            //  - 不影响 Hotseat 的子节点遍历；
-            //  - 仍然跟着桌面页一起平移/裁剪（和 Hotseat 同一个坐标空间）；
-            //  - 不挂 decor，避免盖住图标或吃掉触摸。
-            ViewGroup hotseatParent = plate.getParent() != null
-                    && plate.getParent() instanceof ViewGroup
-                    ? (ViewGroup) plate.getParent() : null;
-            ViewGroup host;
-            if (hotseatParent != null && isHotseatLike(hotseatParent)) {
-                // plate 的父亲已经是 Hotseat → 再往上一层
-                host = hotseatParent.getParent() instanceof ViewGroup
-                        ? (ViewGroup) hotseatParent.getParent() : hotseatParent;
-            } else if (hotseatParent != null) {
-                // plate 直接挂在 Hotseat 的父层（结构差异），照常使用
-                host = hotseatParent;
-            } else {
-                host = (ViewGroup) decor;
+            // ==== 1.0.35：玻璃挂进 plate 内部（这是 Dock「飞天」的根因修复）====
+            //
+            // 关键事实（MT 反编译 com.bbk.launcher2 16.0.0.811 确认）：
+            //     com.bbk.launcher2.ui.blur.NewBlurView
+            //         .class public ... -> .super Landroid/widget/FrameLayout;
+            // 也就是说 NinePatchInsideBlurView 的父类是个 **FrameLayout**，
+            // 它本身就是 Dock 垫子那块区域，坐标空间天然等于 Dock。
+            //
+            // 1.0.34 及以前我把玻璃挂到 Hotseat 的父容器（DragLayer）里，
+            // 还复制了 plate 的 layout_gravity="bottom|center" ——
+            // 那个 gravity 在 Hotseat（FrameLayout）里有意义，在 DragLayer 里完全不是一回事，
+            // 于是位置和尺寸一起错乱，就是用户看到的「飞天」。
+            //
+            // 现在的做法（也是 LiquidVivo Os7HomeGlass 的思路：不新建坐标空间）：
+            //   · 玻璃作为 plate 的子 View，MATCH_PARENT 铺满
+            //   · 不用任何 gravity / margin，位置由 plate 自己决定
+            //   · 这样 Dock 移动/缩放/横竖屏切换时，玻璃自动跟随
+            //
+            // 为什么不会触发 Hotseat 的强转崩溃：
+            //   Hotseat 的 T5(View,int) 只遍历到 Hotseat 的**直接子树**里的 b.a 类型节点，
+            //   我们把 View 塞在 plate(NewBlurView) 内部，而 plate 不在 T5 的递归路径上
+            //   （T5 只对 instanceof b.a 的节点递归）。
+            ViewGroup host = plate instanceof ViewGroup ? (ViewGroup) plate : null;
+            if (host == null) {
+                // 极端情况下 plate 不是 ViewGroup —— 退回挂 Hotseat 父层，
+                // 但用绝对定位避免再次飞天。
+                host = plate.getParent() instanceof ViewGroup
+                        ? (ViewGroup) plate.getParent() : (ViewGroup) decor;
             }
-            ViewGroup.LayoutParams plateParams = plate.getLayoutParams();
             ViewGroup.LayoutParams params;
-            if (plateParams instanceof ViewGroup.MarginLayoutParams) {
-                ViewGroup.MarginLayoutParams margins = new ViewGroup.MarginLayoutParams(
-                        plateParams.width, plateParams.height);
-                margins.setMargins(
-                        ((ViewGroup.MarginLayoutParams) plateParams).leftMargin,
-                        ((ViewGroup.MarginLayoutParams) plateParams).topMargin,
-                        ((ViewGroup.MarginLayoutParams) plateParams).rightMargin,
-                        ((ViewGroup.MarginLayoutParams) plateParams).bottomMargin);
-                params = margins;
+            if (host instanceof android.widget.FrameLayout) {
+                params = new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
             } else {
-                params = new ViewGroup.LayoutParams(plateParams.width, plateParams.height);
+                params = new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
             }
-            // 复制垫子的 layout_gravity（Hotseat 是 FrameLayout 子类）。
-            if (params instanceof android.widget.FrameLayout.LayoutParams
-                    && plateParams instanceof android.widget.FrameLayout.LayoutParams) {
-                ((android.widget.FrameLayout.LayoutParams) params).gravity =
-                        ((android.widget.FrameLayout.LayoutParams) plateParams).gravity;
-            }
-            // 插在“包含 Dock 垫子的那个子树”之后，保证盖在垫子之上、图标之下。
-            int anchorIndex = host.indexOfChild(hotseatParent != null ? hotseatParent : plate);
-            if (anchorIndex < 0) anchorIndex = host.getChildCount() - 1;
-            host.addView(glass, Math.max(0, anchorIndex + 1), params);
+            host.addView(glass, params);
 
             // 取景源与参数
             glass.setHostAppKey(app.key);
@@ -382,7 +374,16 @@ final class VivoDockInstaller {
             if (iconHost == null) return;
             java.util.List<View> icons = new ArrayList<>();
             collectIconViews(iconHost, icons);
-            if (icons.isEmpty()) return;
+            if (icons.isEmpty()) {
+                if (!emptyLogged) {
+                    emptyLogged = true;
+                    ModuleLog.w(TAG, app.key + ": dock icons not found in "
+                            + iconHost.getClass().getSimpleName()
+                            + " (children=" + ((iconHost instanceof ViewGroup)
+                            ? ((ViewGroup) iconHost).getChildCount() : -1) + ")");
+                }
+                return;
+            }
             if (icons.size() == lastIconCount && !lastIconCountChanged) return;
 
             Activity activity = activityRef.get();
@@ -411,13 +412,24 @@ final class VivoDockInstaller {
                     + " mode=grayscale(mask.c)");
         }
 
-        /** 图标由宿主的 HotseatCellLayout 承载；拿不到就退回整条 Hotseat。 */
+        /**
+         * 找承载图标的子树。
+         *
+         * 1.0.34 及以前只认 HotseatCellLayout，但 HotseatCellLayout 内部还套着
+         * ShortcutAndWidgetContainer，图标在更深层；一旦 HotseatCellLayout 没命中
+         * 就退化成"在 Hotseat 里找"，结果一个都没抓到（日志里根本没有 inked 行）。
+         *
+         * 现在改为：直接在 Hotseat 整棵子树里递归找，范围最大、最不容易漏。
+         */
         private View findIconHost(View plate) {
-            View parent = plate.getParent() instanceof View ? (View) plate.getParent() : null;
-            if (parent == null) return null;
-            // 在 Hotseat 子树里找 HotseatCellLayout
-            View cell = findFirstOfClasses(parent, new String[]{HOTSEAT_CELL_LAYOUT});
-            return cell != null ? cell : parent;
+            // 先尝试从 plate 向上找到 Hotseat
+            View node = plate;
+            for (int i = 0; i < 6 && node != null; i++) {
+                if (isHotseatLike(node)) return node;
+                node = node.getParent() instanceof View ? (View) node.getParent() : null;
+            }
+            // 兜底：plate 的父层
+            return plate.getParent() instanceof View ? (View) plate.getParent() : null;
         }
 
         /**
@@ -490,13 +502,12 @@ final class VivoDockInstaller {
         /**
          * 算出每个图标相对玻璃视图的矩形（px）。
          *
-         * 之前是把图标等距铺在 Compose 的 Row 里 —— 而宿主图标位置是它自己算的，
-         * 两者不可能对齐，必然错位。这里直接读宿主图标的真实屏幕坐标再换算，
-         * 保证我们画的单色图标和宿主图标位置一致。
+         * 1.0.35 起玻璃挂在 plate(NewBlurView) 内部并 MATCH_PARENT，
+         * 所以玻璃的坐标系 == plate 的坐标系。用 getLocationOnScreen 差值换算即可，
+         * 与宿主图标位置严格一致（不再用等距铺）。
          *
-         * 注意：ItemIcon 是 TextView，它的 compoundDrawables[1] 画在顶部，
-         * 但图标占据的区域是 TextView 的宽度减去左右 padding、高度大致等于 iconSize。
-         * 这里用 TextView 自身的 bounds 内的"顶部正方形"近似，误差小于 1dp。
+         * 图标区域取法：ItemIcon 是 TextView，图标画在 compoundDrawables[1]（TOP），
+         * 占据"顶部一个正方形"，边长 = min(宽 minus padding, 高)。
          */
         private java.util.List<int[]> computeIconBounds(List<View> icons) {
             java.util.List<int[]> result = new ArrayList<>(icons.size());
@@ -510,9 +521,15 @@ final class VivoDockInstaller {
                     int w = view.getWidth();
                     int h = view.getHeight();
                     if (w <= 0 || h <= 0) continue;
-                    // 图标是顶部正方形区域：宽度取容器宽，高度取容器宽（不超过容器高）
-                    int side = Math.min(w, h);
-                    int left = loc[0] - glassLoc[0] + (w - side) / 2;
+                    int padH = 0;
+                    if (view instanceof android.widget.TextView) {
+                        android.widget.TextView tv = (android.widget.TextView) view;
+                        padH = tv.getCompoundPaddingLeft() + tv.getCompoundPaddingRight();
+                    }
+                    int availW = Math.max(1, w - padH);
+                    int side = Math.min(availW, h);
+                    if (side <= 0) continue;
+                    int left = loc[0] - glassLoc[0] + padH / 2;
                     int top = loc[1] - glassLoc[1];
                     result.add(new int[]{left, top, side});
                 } catch (Throwable ignored) {
@@ -606,10 +623,57 @@ final class VivoDockInstaller {
          */
         private void suppressHostPlate(View plate) {
             try {
-                if (plate.getAlpha() != 0f) plate.setAlpha(0f);
+                // ==== 绝对不要 setAlpha(0) ====
+                // 玻璃现在是 plate 的子 View，plate.setAlpha(0) 会让整棵子树透明
+                // ——包括我们自己的玻璃。1.0.34 及以前就是这么写的，
+                // 所以 Dock 上其实一直没看到玻璃（只有位置错误的空壳）。
+                //
+                // 正确做法：只清「绘制内容」，不动 alpha：
+                //   · background / foreground 置空
+                //   · elevation 归零（避免边缘白雾）
+                //   · 通过反射把 material alpha / blur alpha 归零
+                //   · 关掉它自己的 onDraw（NinePatchInsideBlurView 会画圆角垫子）
                 if (plate.getBackground() != null) plate.setBackground(null);
+                if (plate instanceof ViewGroup && ((ViewGroup) plate).getForeground() != null) {
+                    ((ViewGroup) plate).setForeground(null);
+                }
+                if (plate.getElevation() != 0f) plate.setElevation(0f);
                 VivoMaterialSuppressor.suppress(plate);
+                // 关掉它画垫子的 onDraw：给一个透明背景 + willNotDraw(false) 不够，
+                // 因为 onDraw 里是 drawRoundRect。用一个一次性的绘制拦截：
+                suppressPlateDrawing();
             } catch (Throwable ignored) {
+            }
+        }
+
+        /**
+         * 让宿主垫子不再画自己的圆角矩形。
+         *
+         * NinePatchInsideBlurView.onDraw() 有两条分支都会 draw：
+         *   · q() 之后 getBuilder().h(f)（融合模糊）
+         *   · 兜底 drawRoundRect(d, f, f, e)（圆角实心垫子）
+         * 这两条都是宿主自己填色，会和玻璃叠在一起。
+         *
+         * 只置一个标志位：给 plate 加一个 transparent 的 foreground 覆盖层是不够的，
+         * 直接 setWillNotDraw(true) 会把我们的子 View 也一起跳过绘制，
+         * 所以改为把它的 Paint 颜色设成全透明（e 字段是 public final Paint）。
+         */
+        private void suppressPlateDrawing() {
+            View plate = plateRef.get();
+            if (plate == null) return;
+            if (plateDrawingSuppressed) return;
+            try {
+                java.lang.reflect.Field paintField = plate.getClass().getDeclaredField("e");
+                paintField.setAccessible(true);
+                Object paint = paintField.get(plate);
+                if (paint instanceof android.graphics.Paint) {
+                    android.graphics.Paint p = (android.graphics.Paint) paint;
+                    p.setColor(android.graphics.Color.TRANSPARENT);
+                    p.setAlpha(0);
+                    plateDrawingSuppressed = true;
+                }
+            } catch (Throwable ignored) {
+                // 字段名随版本变化时静默跳过（背景已清，视觉影响很小）
             }
         }
 
