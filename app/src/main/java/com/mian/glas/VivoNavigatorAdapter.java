@@ -484,7 +484,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             // 这一栏直接按应用自己的栏目名对齐，顺序与底栏一致。
             System.arraycopy(app.labels, 0, resolvedLabels, 0, resolvedLabels.length);
         }
-        if (nativePassthrough) {
+        if (nativePassthrough || keepsHostBarVisible()) {
             String[] blanks = new String[resolvedLabels.length];
             java.util.Arrays.fill(blanks, "");
             labels = blanks;
@@ -532,6 +532,9 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     public boolean isNativePassthrough() { return nativePassthrough; }
 
     public View hostBar() { return cachedBar; }
+
+    /** 商店：宿主底栏保持可见，原生图标透过玻璃显示，模块不再自己画图标。 */
+    public boolean keepsHostBarVisible() { return "vivo_app_store".equals(app.key); }
     private ViewGroup hierarchyHost;
     private final ViewGroup.OnHierarchyChangeListener hierarchyListener =
             new ViewGroup.OnHierarchyChangeListener() {
@@ -1552,7 +1555,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     VivoMaterialSuppressor.suppress(tabHost);
                 }
                 // 旧版商店的残留底板（ViewStub 展开前的 TabWidget 那条）。
-                killNamedPlate("tab_container");
                 killNamedPlate("bottom_bg");
                 killNamedPlate("tab_container_line");
                 // 真正显示在底部的是 v_bottom_navigation（VBottomNavigationView）。

@@ -394,6 +394,12 @@ public final class UniversalGlassInstaller {
             nav.setTag(TAG_PREFIX + app.key);
             nav.setClickable(true);
             nav.setFocusable(false);
+            if (adapter instanceof VivoNavigatorAdapter
+                    && ((VivoNavigatorAdapter) adapter).keepsHostBarVisible()) {
+                // 商店：玻璃只是盖在原生底栏上的一层材质，触摸必须穿透给原生页签。
+                nav.setClickable(false);
+                nav.setFocusable(false);
+            }
             nav.setUseCoolapkLegacyBackdropCapture(usesCoolapkLegacyCapture(app));
             nav.setUseWindowPixelCopyBackdropCapture(
                     usesWindowPixelCopyCapture(app)
@@ -1337,6 +1343,15 @@ public final class UniversalGlassInstaller {
                         screenWidth - dp(activity, 4f),
                         pillWidth + dp(activity, RENDER_GUTTER_HORIZONTAL_DP * 2f)
                 );
+        if (state.adapter instanceof VivoNavigatorAdapter
+                && ((VivoNavigatorAdapter) state.adapter).keepsHostBarVisible()) {
+            // 商店：原生底栏是全宽的，玻璃也铺全宽，否则页签露在玻璃外面。
+            int storeWidth = screenWidth - dp(activity, 4f);
+            if (lp.width != storeWidth) {
+                lp.width = storeWidth;
+                state.nav.setLayoutParams(lp);
+            }
+        }
         int height = hyper ? dp(activity, Math.max(RENDER_HEIGHT_DP, 76f + hyperBottomInset / density + 32f))
                 : dp(activity, Math.max(RENDER_HEIGHT_DP, 56f + settings.bottomPaddingDp + 46f));
 
