@@ -817,7 +817,9 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
             windowPixelCopyBackdropManager.suspendAndClear()
         }
         applyNativeAssistMode(false)
-        capturedBackdropState.value = null
+        // 不要在这里把最后一帧丢掉：挂后台久了再回来，取景要等好几帧才恢复，
+        // 空档期玻璃没有纹理可采样，就会渲染成白白的一块。保留旧帧直到新帧到达。
+        // capturedBackdropState.value = null
     }
 
     private fun backdropSuspendAndClear() = suspendAndClearAllBackdropManagers()
