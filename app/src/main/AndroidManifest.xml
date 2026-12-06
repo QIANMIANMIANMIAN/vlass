@@ -54,6 +54,15 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <receiver
+            android:name=".PrefsBridge"
+            android:directBootAware="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mian.glas.REQUEST_SETTINGS" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name=".VlassSettingsProvider"
             android:authorities="com.mian.glas.prefs"

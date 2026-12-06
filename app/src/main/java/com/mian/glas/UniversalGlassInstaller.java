@@ -3724,6 +3724,16 @@ public final class UniversalGlassInstaller {
         if (state.nav.getVisibility() != wanted) {
             state.nav.setVisibility(wanted);
             if (visible) {
+                // 相册等宿主在大图页会重建内容视图，回来的那一帧原来的取样源已经失效，
+                // 不重新绑定就会永久变成透明底栏。
+                try {
+                    View source = state.adapter.getBackdropSourceView();
+                    if (source != null && source != state.backdropSource) {
+                        state.backdropSource = source;
+                        state.nav.setBackdropSourceView(source);
+                    }
+                } catch (Throwable ignored) {
+                }
                 state.nav.startRealtimeBackdropRefresh();
                 state.nav.refreshBackdropSoon();
             } else {
@@ -3995,6 +4005,20 @@ public final class UniversalGlassInstaller {
         }
         if (isUsable(activity)) {
             activity.getWindow().getDecorView().postDelayed(() -> install(activity, app), 48L);
+        }
+    }
+
+    /** 收到模块推来的设置后，把所有已经挂载的界面按新值重建一次。 */
+    public static void applyDeliveredSettings() {
+        List<Activity> activities = new ArrayList<>(STATES.keySet());
+        for (Activity activity : activities) {
+            try {
+                State state = getState(activity);
+                if (state == null || !isUsable(activity)) continue;
+                reloadSettings(activity, state.app);
+            } catch (Throwable error) {
+                ModuleLog.w("vlass", "apply delivered settings failed", error);
+            }
         }
     }
 

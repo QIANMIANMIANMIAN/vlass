@@ -20,7 +20,11 @@ public final class TargetAppHookSettingsReader {
         // Always reload the module-owned snapshot. The old process-wide cache returned the first value
         // for the lifetime of the target process, so a correctly delivered ContentObserver event
         // still reapplied stale settings until the host was force-stopped.
-        TargetAppSettings latest = newer(readXposed(app), readProvider(hostContext, app));
+        HostSettingsBridge.register(hostContext);
+        TargetAppSettings delivered = HostSettingsBridge.load(hostContext, app);
+        TargetAppSettings latest = newer(delivered,
+                newer(readXposed(app), readProvider(hostContext, app)));
+        if (delivered == null) HostSettingsBridge.request(hostContext);
         if (latest != null) {
             LAST_KNOWN.put(app.key, latest);
             return latest;

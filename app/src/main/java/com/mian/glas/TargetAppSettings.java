@@ -402,6 +402,7 @@ public final class TargetAppSettings {
         }
         if (notifyChanged) {
             RemotePreferencePublisher.publishNow(PREF_NAME);
+            PrefsBridge.push(context);
             GlassSettings.notifyChanged(context);
             try {
                 context.getContentResolver().notifyChange(

@@ -454,14 +454,25 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
             Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
-            float scale = Math.min((float) size / width, (float) size / height);
-            float dx = (size - width * scale) / 2f;
-            float dy = (size - height * scale) / 2f;
-            canvas.save();
-            canvas.translate(dx, dy);
-            canvas.scale(scale, scale);
-            view.draw(canvas);
-            canvas.restore();
+            // 只画图标本身，不画 ImageView 的 background/ripple，否则遮罩会变成圆角色块。
+            Drawable drawable = view instanceof ImageView ? ((ImageView) view).getDrawable() : null;
+            if (drawable != null) {
+                Drawable.ConstantState state = drawable.getConstantState();
+                Drawable copy = state != null
+                        ? state.newDrawable(activity.getResources()).mutate() : drawable;
+                copy.clearColorFilter();
+                copy.setAlpha(255);
+                int inset = Math.round(2f * activity.getResources().getDisplayMetrics().density);
+                copy.setBounds(inset, inset, size - inset, size - inset);
+                copy.draw(canvas);
+            } else {
+                float scale = Math.min((float) size / width, (float) size / height);
+                canvas.save();
+                canvas.translate((size - width * scale) / 2f, (size - height * scale) / 2f);
+                canvas.scale(scale, scale);
+                view.draw(canvas);
+                canvas.restore();
+            }
             Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
             wash.setColor(Color.WHITE);
             wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));

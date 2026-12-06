@@ -303,7 +303,14 @@ class MainActivity : ComponentActivity() {
                 }
                 val allApps: List<AppEntry> = targetEntries
                 val miPackages = remember {
-                    TargetApp.miSystemApps().map { it.packageName }.toSet()
+                    val vivoPackages = TargetApp.all()
+                        .filter { it.key.startsWith("vivo_") }
+                        .map { it.packageName }
+                        .toSet()
+                    TargetApp.miSystemApps()
+                        .map { it.packageName }
+                        .filter { it !in vivoPackages }
+                        .toSet()
                 }
                 val miApps = targetEntries.filter { it.packageName in miPackages }
                 val regularApps = allApps.filter { it.packageName !in miPackages }
