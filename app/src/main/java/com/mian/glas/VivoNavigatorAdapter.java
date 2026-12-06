@@ -78,11 +78,14 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                found = lowestOfClass(ANDROID_TAB_WIDGET);
+                // 应用商店顶部栏目条也是 TabWidget，直接按 TabView 分组找真正的底栏。
+                found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
+                if (found == null) found = lowestOfClass(ANDROID_TAB_WIDGET);
                 if (found == null) found = findId("tabs");
                 break;
             case "vivo_notes":
-                found = findExactClass(VIVO_NOTES_NAV);
+                found = barFromTabItems("com.android.notes.widget.navigation.NavigationItemView");
+                if (found == null) found = findExactClass(VIVO_NOTES_NAV);
                 if (found == null) found = findId("navigation");
                 break;
             case "vivo_music":
@@ -133,6 +136,42 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 return true;
             }
         });
+    }
+
+    /** 以页签项的真实实例反推底栏容器，避免抓到顶部栏目条或错误层级的同名控件。 */
+    private View barFromTabItems(String itemClass) {
+        View decor = decor();
+        if (decor == null) return null;
+        List<View> all = new ArrayList<>(256);
+        walk(decor, all);
+        Map<View, List<View>> groups = new LinkedHashMap<>();
+        int[] location = new int[2];
+        for (View view : all) {
+            if (!itemClass.equals(view.getClass().getName())) continue;
+            if (!view.isAttachedToWindow() || !view.isShown()) continue;
+            View parent = view.getParent() instanceof View ? (View) view.getParent() : null;
+            if (parent == null) continue;
+            List<View> group = groups.get(parent);
+            if (group == null) {
+                group = new ArrayList<>();
+                groups.put(parent, group);
+            }
+            group.add(view);
+        }
+        View best = null;
+        int bestTop = Integer.MIN_VALUE;
+        int bestCount = 0;
+        for (Map.Entry<View, List<View>> entry : groups.entrySet()) {
+            int count = entry.getValue().size();
+            if (count < 2) continue;
+            entry.getKey().getLocationOnScreen(location);
+            if (count > bestCount || (count == bestCount && location[1] > bestTop)) {
+                bestCount = count;
+                bestTop = location[1];
+                best = entry.getKey();
+            }
+        }
+        return best;
     }
 
     /** 同名控件可能有多个（应用商店顶部栏目条也是 TabWidget），取屏幕上最靠下的那个。 */
@@ -200,14 +239,21 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 label = i < app.labels.length ? app.labels[i] : "";
             }
             resolvedLabels[i] = label;
-            Bitmap raster = rasterizeIcon(item);
-            if (raster == null && cachedIcons != null && i < cachedIcons.length) {
-                raster = cachedIcons[i];
+            Bitmap cached = cachedIcons != null && i < cachedIcons.length ? cachedIcons[i] : null;
+            // 宿主的页签图标带点击动画，动画中间帧一旦被抓下来就会永远停在那一帧。
+            // 因此每格只在"没有缓存且当前不在按压/动画中"时抓一次，之后一直复用。
+            Bitmap raster = cached;
+            if (raster == null && !item.isPressed() && item.getAnimation() == null) {
+                raster = rasterizeIcon(item);
             }
             resolvedIcons[i] = raster;
         }
-        if (resolvedIcons.length > 0) {
+        if (resolvedIcons.length > 0 && (cachedIcons == null || cachedIcons.length != resolvedIcons.length)) {
             cachedIcons = resolvedIcons.clone();
+        } else if (cachedIcons != null) {
+            for (int i = 0; i < resolvedIcons.length && i < cachedIcons.length; i++) {
+                if (cachedIcons[i] == null && resolvedIcons[i] != null) cachedIcons[i] = resolvedIcons[i];
+            }
         }
         labels = resolvedLabels;
         icons = resolvedIcons;
@@ -520,22 +566,30 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
      */
     private void hideBottomScrim(View bar) {
         if (!"vivo_notes".equals(app.key) && !"vivo_app_store".equals(app.key)) return;
-        View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
-        if (!(parent instanceof ViewGroup)) return;
-        ViewGroup group = (ViewGroup) parent;
         int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
         int[] barLocation = new int[2];
         int[] childLocation = new int[2];
         bar.getLocationOnScreen(barLocation);
         int barTop = barLocation[1];
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child == bar || child.getVisibility() != View.VISIBLE) continue;
-            if (child.getWidth() < screenWidth * 0.6f) continue;
-            if (child.getHeight() <= 0 || child.getHeight() > dp(160f)) continue;
-            child.getLocationOnScreen(childLocation);
-            if (Math.abs(childLocation[1] - barTop) > dp(24f)) continue;
-            if (child.getAlpha() != 0f) child.setAlpha(0f);
+        // 原底栏外面可能套了两层浅色容器，逐层往上找，把同底对齐的矮容器一起透明掉。
+        View current = bar;
+        for (int level = 0; level < 3; level++) {
+            View parent = current.getParent() instanceof View ? (View) current.getParent() : null;
+            if (!(parent instanceof ViewGroup)) break;
+            ViewGroup group = (ViewGroup) parent;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child == current || child.getVisibility() != View.VISIBLE) continue;
+                if (child.getWidth() < screenWidth * 0.6f) continue;
+                if (child.getHeight() <= 0 || child.getHeight() > dp(300f)) continue;
+                child.getLocationOnScreen(childLocation);
+                if (Math.abs((childLocation[1] + child.getHeight()) - (barTop + bar.getHeight())) > dp(32f)) continue;
+                if (child.getAlpha() != 0f) child.setAlpha(0f);
+            }
+            if (!(parent instanceof ViewGroup)) break;
+            if (parent.getHeight() > dp(300f)) break;
+            if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+            current = parent;
         }
     }
 
@@ -630,6 +684,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     || name.contains("preview") || name.contains("viewer")) {
                 return true;
             }
+        }
+        // 相册的大图页用 GLView 渲染，尺寸不一定铺满，类名命中就足以判定。
+        for (View view : all) {
+            if (!view.isShown()) continue;
+            if (view.getClass().getName().toLowerCase().contains("glview")) return true;
         }
         return false;
     }

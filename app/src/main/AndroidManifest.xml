@@ -28,6 +28,12 @@
         <package android:name="com.ss.android.ugc.aweme" />
         <package android:name="com.android.fileexplorer" />
         <package android:name="com.android.contacts" />
+        <package android:name="com.vivo.gallery" />
+        <package android:name="com.android.BBKClock" />
+        <package android:name="com.android.filemanager" />
+        <package android:name="com.bbk.appstore" />
+        <package android:name="com.android.bbkmusic" />
+        <package android:name="com.android.notes" />
         <package android:name="com.android.mms" />
         <package android:name="com.android.calendar" />
         <package android:name="com.miui.gallery" />

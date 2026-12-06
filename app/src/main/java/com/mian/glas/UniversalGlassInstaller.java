@@ -19,7 +19,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -278,15 +277,6 @@ public final class UniversalGlassInstaller {
             if (!appSettings.enabled) {
                 remove(activity);
                 return;
-            }
-            if (ModuleLog.isEnabled() && app.key.startsWith("vivo_")) {
-                try {
-                    Toast.makeText(activity, "vlass " + app.key + " rev=" + appSettings.revision
-                            + " tab=" + appSettings.tabWidthDp + "dp bottom="
-                            + appSettings.bottomPaddingDp + "dp blur="
-                            + appSettings.blurRadiusDp + "dp", Toast.LENGTH_SHORT).show();
-                } catch (Throwable ignored) {
-                }
             }
 
             State existing = getState(activity);

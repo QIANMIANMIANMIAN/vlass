@@ -69,6 +69,12 @@ final class RemotePreferencePublisher {
         });
     }
 
+    /** 立即把某个分组的本地内容推送到框架，供宿主进程读取。 */
+    static void publishNow(String group) {
+        Binding binding = BINDINGS.get(group);
+        if (binding != null) publishToAll(binding);
+    }
+
     static SharedPreferences open(Context context, String group) {
         start(context);
         Context app = applicationContext != null ? applicationContext : context;

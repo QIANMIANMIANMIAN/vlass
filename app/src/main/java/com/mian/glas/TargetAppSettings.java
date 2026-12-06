@@ -401,6 +401,7 @@ public final class TargetAppSettings {
         } catch (Throwable ignored) {
         }
         if (notifyChanged) {
+            RemotePreferencePublisher.publishNow(PREF_NAME);
             GlassSettings.notifyChanged(context);
             try {
                 context.getContentResolver().notifyChange(

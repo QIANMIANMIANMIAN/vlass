@@ -962,6 +962,30 @@ private fun ModuleDeveloperScreen(
                         summary = stringResource(R.string.module_logging_summary),
                         checked = loggingEnabled, onCheckedChange = onLoggingChange,
                     )
+                    val exportContext = LocalView.current.context
+                    ArrowPreference(
+                        title = "导出日志到 /sdcard/vlass.log",
+                        summary = "需要 root，导出后直接把文件发给我即可",
+                        onClick = {
+                            Thread {
+                                var ok = false
+                                try {
+                                    val process = Runtime.getRuntime().exec(
+                                        arrayOf("su", "-c", "logcat -d -s vlass > /sdcard/vlass.log")
+                                    )
+                                    ok = process.waitFor() == 0
+                                } catch (ignored: Throwable) {
+                                }
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    Toast.makeText(
+                                        exportContext,
+                                        if (ok) "已导出到 /sdcard/vlass.log" else "导出失败：没有 root 权限",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }.start()
+                        },
+                    )
                 }
             }
             item {

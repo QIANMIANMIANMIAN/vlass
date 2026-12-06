@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -201,6 +202,9 @@ private fun TargetSettingsScreen(
         }
     }
 
+    var savedRevision by remember { mutableLongStateOf(initial.revision) }
+    var saveFailed by remember { mutableStateOf(false) }
+
     LaunchedEffect(
         enabled, hiddenMask, showPost, themeMode, tabWidth, bottomPadding, blur,
         lightAlpha, darkAlpha, iconScale, textSize, iconOnly,
@@ -208,9 +212,8 @@ private fun TargetSettingsScreen(
         wechatFirstTabLabel,
     ) {
         delay(320L)
-        if (!TargetAppSettings.saveLocal(context, app, snapshot())) {
-            Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
-        }
+        saveFailed = !TargetAppSettings.saveLocal(context, app, snapshot())
+        savedRevision = TargetAppSettings.loadLocal(context, app).revision
     }
 
     Column(
@@ -229,6 +232,65 @@ private fun TargetSettingsScreen(
                 onBack()
             },
         )
+
+        TargetSection("应用", title)
+        TargetSettingsCard(card) {
+            ArrowPreference(
+                title = "打开" + app.displayName,
+                summary = if (app.packageName.isEmpty()) "该条目没有包名" else app.packageName,
+                onClick = {
+                    try {
+                        val intent = context.packageManager.getLaunchIntentForPackage(app.packageName)
+                        if (intent != null) {
+                            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    } catch (error: Throwable) {
+                        Toast.makeText(context, "打不开：" + error.message, Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+            ArrowPreference(
+                title = "重启" + app.displayName,
+                summary = "强制结束该应用后重新打开（需要 root）",
+                onClick = {
+                    Thread {
+                        val ok = try {
+                            val process = Runtime.getRuntime()
+                                .exec(arrayOf("su", "-c", "am force-stop " + app.packageName))
+                            process.waitFor() == 0
+                        } catch (error: Throwable) {
+                            false
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            if (!ok) {
+                                Toast.makeText(context, "重启需要 root 权限", Toast.LENGTH_SHORT).show()
+                                return@postDelayed
+                            }
+                            try {
+                                val intent = context.packageManager
+                                    .getLaunchIntentForPackage(app.packageName)
+                                if (intent != null) {
+                                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                }
+                            } catch (ignored: Throwable) {
+                            }
+                        }, 700L)
+                    }.start()
+                },
+            )
+            Text(
+                text = if (saveFailed) {
+                    "设置保存失败（rev=$savedRevision）"
+                } else {
+                    "设置已保存，rev=$savedRevision"
+                },
+                color = secondary,
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
 
         TargetSection("功能", title)
         TargetSettingsCard(card) {
