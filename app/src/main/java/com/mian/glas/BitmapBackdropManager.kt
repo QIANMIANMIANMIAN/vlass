@@ -111,6 +111,14 @@ internal class BitmapBackdropManager(
         requestHostFrame()
     }
 
+    /** 取景窗口向上偏移的像素：底栏后面是空白底色时，改取上方内容，玻璃才不会白成一片。 */
+    fun setSampleOffsetPx(px: Int) {
+        val next = px.coerceAtLeast(0)
+        if (sampleOffsetPx == next) return
+        sampleOffsetPx = next
+        resetBuffer()
+    }
+
     fun setCaptureHeightDp(heightDp: Float) {
         val next = heightDp.coerceIn(48f, 160f)
         if (kotlin.math.abs(captureHeightDp - next) < 0.01f) return
