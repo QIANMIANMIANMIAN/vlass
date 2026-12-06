@@ -159,10 +159,17 @@ public final class UniversalHookEntry {
 
         XposedBridge.hookAllMethods(Activity.class, "onWindowFocusChanged", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (param.args == null || param.args.length == 0 || !Boolean.TRUE.equals(param.args[0])) return;
+                if (param.args == null || param.args.length == 0) return;
                 Activity activity = (Activity) param.thisObject;
                 if (!matches(activity, app)) return;
+                if (!Boolean.TRUE.equals(param.args[0])) {
+                    // 只认"焦点丢失"这一件事：下拉通知/控制中心、切换任务时系统会给窗口压暗，
+                    // 这时的像素不是页面真实内容，抓到就是一片灰。窗口压暗期间冻结取景。
+                    UniversalGlassInstaller.freezeBackdrop(activity);
+                    return;
+                }
                 installLater(activity, app, 0L, 72L, 240L);
+                UniversalGlassInstaller.thawBackdrop(activity);
             }
         });
 

@@ -618,7 +618,7 @@ internal class BitmapBackdropManager(
             val blank = NativeCore.isViewDrawBlank(
                 target,
                 preserveLastFrameOnBlank,
-            )
+            ) || (preserveLastFrameOnBlank && isNearlyUniform(target))
             if (blank && !hasSurfaceLayer) return false
 
             if (hasSurfaceLayer) {
@@ -662,6 +662,30 @@ internal class BitmapBackdropManager(
         } finally {
             capturing = false
         }
+    }
+
+    /**
+     * 进入应用的首帧、下拉通知栏时的窗口变暗，都会抓到一整片纯色/白。
+     * 这种帧没有内容可折射，发布出去就是"白底"或"灰底"，宁可不换帧。
+     */
+    private fun isNearlyUniform(bitmap: Bitmap): Boolean {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 2 || height <= 2) return true
+        val first = bitmap.getPixel(width / 2, height / 2)
+        var same = 0
+        var total = 0
+        var y = 0
+        while (y < height) {
+            var x = 0
+            while (x < width) {
+                total++
+                if (bitmap.getPixel(x, y) == first) same++
+                x += Math.max(1, width / 12)
+            }
+            y += Math.max(1, height / 6)
+        }
+        return total > 0 && same.toFloat() / total > 0.92f
     }
 
     private fun requestNextSurfaceFrame() {

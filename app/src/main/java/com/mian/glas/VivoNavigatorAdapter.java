@@ -295,6 +295,17 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 if (cachedIcons[i] == null && resolvedIcons[i] != null) cachedIcons[i] = resolvedIcons[i];
             }
         }
+        // 有些宿主给每个页签挂同一个 contentDescription（例如都叫"首页"），
+        // 这时用应用自己的栏目名兜底，避免四个图标都长成"首页"。
+        if (resolvedLabels.length > 1) {
+            boolean allSame = true;
+            for (int i = 1; i < resolvedLabels.length; i++) {
+                if (!resolvedLabels[i].equals(resolvedLabels[0])) { allSame = false; break; }
+            }
+            if (allSame && app.labels.length >= resolvedLabels.length) {
+                System.arraycopy(app.labels, 0, resolvedLabels, 0, resolvedLabels.length);
+            }
+        }
         labels = resolvedLabels;
         icons = resolvedIcons;
     }
@@ -698,9 +709,27 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         boolean drew = drawIconLeaves(canvas, item, size, 0);
-        if (!drew) {
-            bitmap.recycle();
-            return null;
+        if (!drew || !hasPixels(bitmap)) {
+            // AnimatedVector 的 ConstantState 在动画启动前是空路径，克隆出来是空白。
+            // 这时只读地画一次活视图，保证图标一定有内容。
+            bitmap.eraseColor(Color.TRANSPARENT);
+            try {
+                float scale = Math.min((float) size / Math.max(1, item.getWidth()),
+                        (float) size / Math.max(1, item.getHeight()));
+                canvas.save();
+                canvas.translate((size - item.getWidth() * scale) / 2f,
+                        (size - item.getHeight() * scale) / 2f);
+                canvas.scale(scale, scale);
+                item.draw(canvas);
+                canvas.restore();
+                drew = true;
+            } catch (Throwable ignored) {
+                drew = false;
+            }
+            if (!drew || !hasPixels(bitmap)) {
+                bitmap.recycle();
+                return null;
+            }
         }
         // 归一化成纯 alpha 遮罩，颜色交给渲染层按选中态 tint（选中黑、未选中灰）。
         Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -762,6 +791,17 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             for (int i = 0; i < group.getChildCount(); i++) {
                 if (drawIconLeaves(canvas, group.getChildAt(i), size, depth + 1)) return true;
             }
+            return false;
+        }
+        // 宿主有些页签图标是自绘 View（不是 ImageView），直接画它本身。
+        if (!(view instanceof TextView) && view.getWidth() > 0 && view.getHeight() > 0) {
+            canvas.save();
+            float scale = Math.min((float) size / view.getWidth(), (float) size / view.getHeight());
+            canvas.translate((size - view.getWidth() * scale) / 2f, (size - view.getHeight() * scale) / 2f);
+            canvas.scale(scale, scale);
+            view.draw(canvas);
+            canvas.restore();
+            return true;
         }
         return false;
     }
@@ -1091,6 +1131,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     // 商店/笔记的浅色容器会被宿主重建，每 ~100ms 重新清一次。
                     if (frames % 6 == 0 && ("vivo_app_store".equals(app.key) || "vivo_notes".equals(app.key))) {
                         clearChrome(bar);
+                        killBottomPlates(bar);
                         VivoMaterialSuppressor.suppressBar(activity, bar, 400, chromeIds(), app.packageName);
                     }
                     try { tickFrame(); } catch (Throwable ignored) {}
@@ -1198,7 +1239,9 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             if (view.getWidth() < screenWidth * 0.9f || view.getHeight() < screenHeight * 0.85f) continue;
             String name = view.getClass().getName().toLowerCase();
             if (name.contains("photoview") || name.contains("glview") || name.contains("imageviewer")
-                    || name.contains("preview") || name.contains("viewer")) {
+                    || name.contains("preview") || name.contains("viewer")
+                    || name.contains("photopage") || name.contains("edit")
+                    || name.contains("tileview")) {
                 return true;
             }
         }

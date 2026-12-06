@@ -4053,6 +4053,29 @@ public final class UniversalGlassInstaller {
         }
     }
 
+    /** 窗口失焦（通知栏下拉、系统压暗）期间冻结取景，避免把压暗的灰抓进玻璃。 */
+    public static void freezeBackdrop(Activity activity) {
+        if (activity == null) return;
+        try {
+            State state = getState(activity);
+            if (state == null || state.nav == null) return;
+            state.nav.pauseBackdropCapture();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 窗口重新获得焦点时恢复取景并立刻重抓一帧。 */
+    public static void thawBackdrop(Activity activity) {
+        if (activity == null) return;
+        try {
+            State state = getState(activity);
+            if (state == null || state.nav == null) return;
+            state.nav.startRealtimeBackdropRefresh();
+            state.nav.refreshBackdropSoon();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 宿主自己改了底栏可见性（相册打开大图）——立刻同步，不等轮询。 */
     public static void onHostBarVisibilityChanged(Activity activity) {
         if (activity == null) return;
