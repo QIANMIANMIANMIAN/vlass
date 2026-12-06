@@ -1877,6 +1877,9 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     @Override public float backdropSampleOffsetDp() {
+        // 商店底栏后面就是页面底色 #FFF8F8F8，采它就是白条。
+        // 取景窗口上移一个底栏高度，玻璃里就是上面真实的列表内容。
+        if ("vivo_app_store".equals(app.key)) return 72f;
         return 0f;
     }
 
