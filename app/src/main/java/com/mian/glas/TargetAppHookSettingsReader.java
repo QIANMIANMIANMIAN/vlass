@@ -22,8 +22,8 @@ public final class TargetAppHookSettingsReader {
         // still reapplied stale settings until the host was force-stopped.
         HostSettingsBridge.register(hostContext);
         TargetAppSettings delivered = HostSettingsBridge.load(hostContext, app);
-        TargetAppSettings latest = newer(delivered,
-                newer(readXposed(app), readProvider(hostContext, app)));
+        // 这个环境里 provider authority 解析不了（Unknown authority），不再尝试，避免刷日志。
+        TargetAppSettings latest = newer(delivered, readXposed(app));
         if (delivered == null) HostSettingsBridge.request(hostContext);
         if (latest != null) {
             LAST_KNOWN.put(app.key, latest);

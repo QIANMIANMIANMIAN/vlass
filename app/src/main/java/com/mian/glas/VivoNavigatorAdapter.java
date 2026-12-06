@@ -243,10 +243,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
             resolvedLabels[i] = label;
             Bitmap cached = cachedIcons != null && i < cachedIcons.length ? cachedIcons[i] : null;
-            // 宿主的页签图标带点击动画，动画中间帧一旦被抓下来就会永远停在那一帧。
-            // 因此每格只在"没有缓存且当前不在按压/动画中"时抓一次，之后一直复用。
             Bitmap raster = cached;
-            if (raster == null && !item.isPressed() && item.getAnimation() == null) {
+            if (raster == null) {
                 raster = rasterizeIcon(item);
             }
             resolvedIcons[i] = raster;
@@ -260,6 +258,112 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
         labels = resolvedLabels;
         icons = resolvedIcons;
+    }
+
+    private MiuixGlassNavView boundNav;
+    private long lastTickAt;
+    private int lastBarVisibility = -1;
+    private int lastIconSelected = Integer.MIN_VALUE;
+    private boolean iconBusyLast;
+    private boolean lastFullscreen;
+
+    void bindNav(MiuixGlassNavView nav) {
+        boundNav = nav;
+        if (icons != null && icons.length > 0) nav.setNavigationIconBitmaps(icons);
+    }
+
+    /** 图标是否正处在动画/按压中——这时必须连续重采样，"抓一帧就冻住"就是从这来的。 */
+    private boolean iconsBusy() {
+        for (View item : tabs) {
+            if (item == null) continue;
+            if (item.isPressed() || item.getAnimation() != null) return true;
+            if (hasBusyChild(item)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasBusyChild(View view) {
+        if (!(view instanceof ViewGroup)) return false;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.isPressed() || child.getAnimation() != null) return true;
+            if (child instanceof ViewGroup && hasBusyChild(child)) return true;
+        }
+        return false;
+    }
+
+    private void recaptureIcons() {
+        if (tabs.isEmpty()) return;
+        Bitmap[] next = new Bitmap[tabs.size()];
+        for (int i = 0; i < tabs.size(); i++) next[i] = rasterizeIcon(tabs.get(i));
+        boolean same = icons != null && icons.length == next.length;
+        if (same) {
+            for (int i = 0; i < next.length; i++) {
+                if (icons[i] != next[i]) { same = false; break; }
+            }
+        }
+        if (same) return;
+        icons = next;
+        cachedIcons = next.clone();
+        if (boundNav != null) boundNav.setNavigationIconBitmaps(next);
+    }
+
+    /**
+     * 每帧轻量巡检：
+     *  - 宿主自己把底栏设成 GONE（相册打开大图就是这样）时立刻同步隐藏，不再等 800ms 轮询；
+     *  - 图标在按压/动画中时按 ~80ms 重采样，动画放完再抓最后一帧，不会停在中途。
+     */
+    private void tickFrame() {
+        View bar = cachedBar;
+        if (bar == null || !bar.isAttachedToWindow()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        int visibility = bar.getVisibility();
+        if (visibility != lastBarVisibility) {
+            lastBarVisibility = visibility;
+            UniversalGlassInstaller.onHostBarVisibilityChanged(activity);
+        }
+        if (now - lastTickAt < 80L) return;
+        lastTickAt = now;
+        if ("vivo_gallery".equals(app.key)) {
+            boolean fullscreen = fullscreenImageVisible();
+            if (fullscreen != lastFullscreen) {
+                lastFullscreen = fullscreen;
+                UniversalGlassInstaller.onHostBarVisibilityChanged(activity);
+            }
+        }
+        if (tabs.isEmpty()) return;
+        boolean busy = iconsBusy();
+        int selected = detectSelectedIndexLight();
+        if (busy || iconBusyLast || selected != lastIconSelected) {
+            iconBusyLast = busy;
+            lastIconSelected = selected;
+            recaptureIcons();
+        }
+    }
+
+    private int detectSelectedIndexLight() {
+        if ("vivo_app_store".equals(app.key)) {
+            View decor = decor();
+            View host = decor == null ? null : decor.findViewById(android.R.id.tabhost);
+            if (host instanceof android.widget.TabHost) {
+                int current = ((android.widget.TabHost) host).getCurrentTab();
+                if (current >= 0 && current < tabs.size()) return current;
+            }
+        }
+        if ("vivo_notes".equals(app.key)) {
+            Integer current = invokeIndex(navigation(), "getCurTabIndex");
+            if (current != null) {
+                for (int i = 0; i < tabs.size(); i++) {
+                    Object tag = tabs.get(i).getTag();
+                    if (tag instanceof Integer && ((Integer) tag).intValue() == current.intValue()) return i;
+                }
+            }
+        }
+        for (int i = 0; i < tabs.size(); i++) {
+            if (selected(tabs.get(i))) return i;
+        }
+        return lastSelectedIndex;
     }
 
     @Override public String[] getVisibleLabels() {
@@ -803,9 +907,16 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 if (bar != null && bar.isAttachedToWindow()) {
                     VivoMaterialSuppressor.suppress(bar);
                     View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
-                    if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(400f)) {
+                    if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
                         VivoMaterialSuppressor.suppress(parent);
                     }
+                    frames++;
+                    // 商店/笔记的浅色容器会被宿主重建，每 ~100ms 重新清一次。
+                    if (frames % 6 == 0 && ("vivo_app_store".equals(app.key) || "vivo_notes".equals(app.key))) {
+                        clearChrome(bar);
+                        VivoMaterialSuppressor.suppressBar(activity, bar, 400, chromeIds(), app.packageName);
+                    }
+                    try { tickFrame(); } catch (Throwable ignored) {}
                 }
                 return true;
             }
@@ -813,6 +924,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     private boolean frameSuppressorArmed;
+    private int frames;
 
     private float dp(float value) {
         return value * activity.getResources().getDisplayMetrics().density;

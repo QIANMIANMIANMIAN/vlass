@@ -1100,6 +1100,9 @@ public final class UniversalGlassInstaller {
                 state.adapter.preservePhysicalBackdropCoordinates()
         );
         applyNavigationIcons(state.nav, state.adapter);
+        if (state.adapter instanceof VivoNavigatorAdapter) {
+            ((VivoNavigatorAdapter) state.adapter).bindNav(state.nav);
+        }
         state.nav.setLabels(state.adapter.getVisibleLabels());
         applyBackdropProfile(state);
         state.nav.setBackdropBlankFrameGuard(
@@ -4033,6 +4036,17 @@ public final class UniversalGlassInstaller {
             State state = getState(activity);
             if (state == null || state.nav == null) return;
             state.nav.refreshBackdropSoon();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 宿主自己改了底栏可见性（相册打开大图）——立刻同步，不等轮询。 */
+    public static void onHostBarVisibilityChanged(Activity activity) {
+        if (activity == null) return;
+        try {
+            State state = getState(activity);
+            if (state == null) return;
+            syncVisibilityAndSelection(state);
         } catch (Throwable ignored) {
         }
     }
