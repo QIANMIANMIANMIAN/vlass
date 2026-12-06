@@ -4101,13 +4101,13 @@ public final class UniversalGlassInstaller {
             State state = getState(activity);
             if (state == null || state.nav == null) return;
             state.nav.startRealtimeBackdropRefresh();
-            state.nav.rebindBackdropSource();
+            state.nav.rebindBackdropSource(activity);
             state.nav.refreshBackdropSoon();
             final State thawed = state;
             state.nav.postDelayed(new Runnable() {
                 @Override public void run() {
                     if (thawed.nav != null) {
-                        thawed.nav.rebindBackdropSource();
+                        thawed.nav.rebindBackdropSource(thawed.activity);
                         thawed.nav.refreshBackdropSoon();
                     }
                 }
