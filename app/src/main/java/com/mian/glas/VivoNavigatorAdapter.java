@@ -623,7 +623,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
             clearChrome(bar);
-            VivoMaterialSuppressor.suppressBar(activity, bar, 400f, chromeIds(), app.packageName);
+            VivoMaterialSuppressor.suppressBar(activity, bar, 400, chromeIds(), app.packageName);
             armFrameSuppressor();
         } catch (Throwable ignored) {}
     }
