@@ -974,6 +974,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return location[0];
     }
 
+    private static int top(View view) {
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        return location[1];
+    }
+
     private static String textOf(View view) {
         if (view instanceof TextView) {
             CharSequence text = ((TextView) view).getText();
