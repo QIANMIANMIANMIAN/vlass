@@ -1349,6 +1349,16 @@ public final class UniversalGlassInstaller {
             lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             state.nav.setLayoutParams(lp);
         }
+        // ==== 应用商店：底栏位置那条白是页面底色从 TabWidget(189px) 与
+        // tab_container(252px) 之间那 63px 露出来的。玻璃只要贴到屏幕物理底部，
+        // 这 63px 就被盖住，不需要改宿主的任何背景。
+        if (state.app == TargetApp.VIVO_APP_STORE) {
+            if (lp.bottomMargin != 0) {
+                lp.bottomMargin = 0;
+                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                state.nav.setLayoutParams(lp);
+            }
+        }
         if (state.app == TargetApp.MI_GALLERY
                 || state.app == TargetApp.NETEASE
                 || state.app == TargetApp.DOUYIN) {

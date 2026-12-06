@@ -322,7 +322,10 @@ final class VivoDockInstaller {
             // 这会顺带干掉宿主自己的白色/灰色垫子，不需要 setAlpha(0)。
             originalBackground = plate.getBackground();
             plate.setBackground(glassDrawable);
-            plateDrawingSuppressed = true;
+            // 注意：这里不能先把 plateDrawingSuppressed 置 true。
+            // 1.0.36~1.0.39 一直是这样写的，导致 suppressPlateDrawing() 一进门就 return，
+            // 宿主 NinePatchInsideBlurView.onDraw() 的圆角白垫子从来没被清掉，
+            // 白垫子画在 background 之上 → 玻璃永远看不见。
 
             // ==== 取景：与底栏完全同一套 ====
             // BitmapBackdropManager 是把 root 子树 draw() 进 Bitmap（View 自绘），
@@ -342,7 +345,43 @@ final class VivoDockInstaller {
             backdropManager.start(activity);
 
             armTracker();
+            // Dock 图标在 mount 这一刻往往还没测量（0x0），一次抓不到就永远抓不到。
+            // 按 300/800/1500/2600ms 重试，并在布局变化时再抓一次。
             refreshIcons(plate);
+            scheduleIconRefresh(plate);
+        }
+
+        /** 图标时序补偿：宿主图标 0x0 时等它测完再抓。 */
+        private void scheduleIconRefresh(final View plate) {
+            if (plate == null) return;
+            final long[] delays = {300L, 800L, 1500L, 2600L};
+            for (long delay : delays) {
+                plate.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (destroyed || glassDrawable == null) return;
+                        View current = plateRef.get();
+                        if (current == null) return;
+                        if (lastIconCount > 0 && lastIconCount == countIconCandidates(current)) return;
+                        refreshIcons(current);
+                    }
+                }, delay);
+            }
+            plate.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                                                     int ol, int ot, int or, int ob) {
+                    if (destroyed || glassDrawable == null) return;
+                    if (lastIconCount > 0) return;
+                    refreshIcons(v);
+                }
+            });
+        }
+
+        private int countIconCandidates(View plate) {
+            View host = findIconHost(plate);
+            if (host == null) return 0;
+            List<View> icons = new ArrayList<>();
+            collectIconViews(host, icons);
+            return icons.size();
         }
 
         /** 按当前主题决定材质底色，与底栏 onDrawSurface 一致。 */

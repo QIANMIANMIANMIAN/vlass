@@ -838,12 +838,61 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             if (group.size() < 2 || group.size() > 6) continue;
             if (best == null || group.size() > best.size()) best = group;
         }
+        if (best == null) best = geometryRow(bar);
         if (best == null) best = directChildren(bar);
         if (best == null) return result;
 
         result.addAll(best);
         result.sort((a, b) -> Integer.compare(left(a), left(b)));
         return result;
+    }
+
+    /**
+     * 纯几何找一个"页签行"：某个容器里 3~6 个等宽、同高、同一条水平线、横向排开的可见子 View。
+     * 有些宿主（时钟 8.0.3.13）的页签类名和 OriginOS 通用类不一样，按类名找不到时靠这个兜底，
+     * 保证仍然能拿到 4 个真实页签，而不是退回"四个首页"的占位图标。
+     */
+    private List<View> geometryRow(View bar) {
+        if (bar == null) return null;
+        List<View> all = new ArrayList<>(64);
+        walk(bar, all);
+        List<View> best = null;
+        int bestScore = 0;
+        for (View candidate : all) {
+            if (!(candidate instanceof ViewGroup)) continue;
+            ViewGroup group = (ViewGroup) candidate;
+            int count = group.getChildCount();
+            if (count < 2 || count > 6) continue;
+            List<View> row = new ArrayList<>();
+            int firstLeft = Integer.MIN_VALUE;
+            int firstTop = Integer.MIN_VALUE;
+            int childWidth = -1;
+            int childHeight = -1;
+            boolean sameLine = true;
+            for (int i = 0; i < count; i++) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                if (child.getWidth() <= 0 || child.getHeight() <= 0) continue;
+                if (childWidth < 0) {
+                    childWidth = child.getWidth();
+                    childHeight = child.getHeight();
+                    firstLeft = left(child);
+                    firstTop = top(child);
+                } else {
+                    if (Math.abs(child.getHeight() - childHeight) > childHeight * 0.35f) sameLine = false;
+                    if (Math.abs(top(child) - firstTop) > childHeight * 0.5f) sameLine = false;
+                    if (child.getWidth() > childWidth * 1.6f || child.getWidth() < childWidth * 0.6f) sameLine = false;
+                }
+                row.add(child);
+            }
+            if (!sameLine || row.size() < 2) continue;
+            int score = row.size() * 100 + group.getWidth();
+            if (score > bestScore) {
+                bestScore = score;
+                best = row;
+            }
+        }
+        return best;
     }
 
     /**
