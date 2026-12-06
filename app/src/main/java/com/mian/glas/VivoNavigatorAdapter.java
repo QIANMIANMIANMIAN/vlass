@@ -366,12 +366,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             if (w < screenWidth * 0.5f) continue;
             if (h < minHeight || h > maxHeight) continue;
             String name = view.getClass().getName();
-            // 只认这三类：VBottomNavigationView / TabWidget / 它们的包裹容器
+            // ==== 1.0.36：只认 VBottomNavigationView 家族 ====
+            // 真机日志暴露了上一版的问题：
+            //     vivo_app_store: rebind bar android.widget.TabWidget -> android.widget.FrameLayout
+            // 几何兜底把包裹用的 FrameLayout 也算了进来，于是绑到了错误的 View。
+            // 现在收紧到只认类名，不再用 id/几何做兜底。
             boolean navLike = name.endsWith("VBottomNavigationView")
-                    || name.endsWith("VBottomNavigationShadow")
-                    || "android.widget.TabWidget".equals(name)
-                    || entryNameOf(view).contains("bottom_navigation")
-                    || entryNameOf(view).contains("tab_container");
+                    || name.endsWith("VBottomNavigationShadow");
             if (!navLike) continue;
             view.getLocationOnScreen(location);
             int top = location[1];

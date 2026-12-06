@@ -21,10 +21,10 @@ import java.util.WeakHashMap;
  * 硬套那条链只会得到一个四不像。所以这里做一条**独立旁路**：
  *
  *   VivoDockInstaller 负责“找到垫子、跟住它的几何、挂玻璃、清宿主底板”
- *   MiuixDockGlassView 负责“画液态玻璃”（复用 vlass 的 liquid 渲染内核）
+ *   DockGlassDrawable 负责“画液态玻璃”（Canvas + 简化折射，材质与底栏对齐）
  *
  * 配置仍然复用 per-app 设置（TargetAppSettings / GlassSettings），
- * 材质参数按 LiquidGlass-main 的 LiquidGlass 基准对齐（见 MiuixDockGlassView）。
+ * 挂载方式照 LiquidVivo（view.background = drawable），位置天然正确。
  *
  * ============ 真机结构（解包 com.bbk.launcher2 16.0.0.811 的 res/W7X.xml）============
  *
@@ -259,7 +259,10 @@ final class VivoDockInstaller {
         private final TargetApp app;
         private final WeakReference<View> decorRef;
         private final WeakReference<View> plateRef;
-        private MiuixDockGlassView glass;
+        private DockGlassDrawable glassDrawable;
+        /** 取景：复用底栏那套 BitmapBackdropManager（View 自绘子树，不需要截屏权限）。 */
+        private BitmapBackdropManager backdropManager;
+        private android.graphics.drawable.Drawable originalBackground;
         private TargetAppSettings settings;
         private View.OnLayoutChangeListener layoutListener;
         private int lastIconCount = -1;
@@ -287,310 +290,89 @@ final class VivoDockInstaller {
                     && plate.isAttachedToWindow() && decor.isAttachedToWindow();
         }
 
+        /**
+         * 挂载 —— 1.0.36 起改为 **Drawable 方案**（照 LiquidVivo 的架构）。
+         *
+         * LiquidVivo（HookGlassController 第 2106 行）就一句：
+         *     view.background = drawable
+         * 好处：Drawable 的 bounds 由宿主 View 决定，**位置永远正确**；
+         * 不新建 View，就不会出现「挂错父容器 → 飞天」。
+         *
+         * 1.0.31~1.0.35 我新建 Compose 视图去算布局，那是方向性错误。
+         */
         void mount() {
             View decor = decorRef.get();
             View plate = plateRef.get();
             if (decor == null || plate == null) return;
-            if (!(decor instanceof ViewGroup)) return;
-
             Activity activity = activityRef.get();
             if (activity == null) return;
-            // 注意：ComposeView 必须绑定一个 Activity 作为 Context，
-            // 否则 setViewTreeLifecycleOwner / SavedStateRegistry 会失效。
-            glass = new MiuixDockGlassView(activity);
-            glass.setTag("com.mian.glas.DOCK_GLASS");
-            glass.setClickable(false);
-            glass.setFocusable(false);
-            glass.setImportantForAccessibility(
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
-            // ==== 1.0.35：玻璃挂进 plate 内部（这是 Dock「飞天」的根因修复）====
-            //
-            // 关键事实（MT 反编译 com.bbk.launcher2 16.0.0.811 确认）：
-            //     com.bbk.launcher2.ui.blur.NewBlurView
-            //         .class public ... -> .super Landroid/widget/FrameLayout;
-            // 也就是说 NinePatchInsideBlurView 的父类是个 **FrameLayout**，
-            // 它本身就是 Dock 垫子那块区域，坐标空间天然等于 Dock。
-            //
-            // 1.0.34 及以前我把玻璃挂到 Hotseat 的父容器（DragLayer）里，
-            // 还复制了 plate 的 layout_gravity="bottom|center" ——
-            // 那个 gravity 在 Hotseat（FrameLayout）里有意义，在 DragLayer 里完全不是一回事，
-            // 于是位置和尺寸一起错乱，就是用户看到的「飞天」。
-            //
-            // 现在的做法（也是 LiquidVivo Os7HomeGlass 的思路：不新建坐标空间）：
-            //   · 玻璃作为 plate 的子 View，MATCH_PARENT 铺满
-            //   · 不用任何 gravity / margin，位置由 plate 自己决定
-            //   · 这样 Dock 移动/缩放/横竖屏切换时，玻璃自动跟随
-            //
-            // 为什么不会触发 Hotseat 的强转崩溃：
-            //   Hotseat 的 T5(View,int) 只遍历到 Hotseat 的**直接子树**里的 b.a 类型节点，
-            //   我们把 View 塞在 plate(NewBlurView) 内部，而 plate 不在 T5 的递归路径上
-            //   （T5 只对 instanceof b.a 的节点递归）。
-            ViewGroup host = plate instanceof ViewGroup ? (ViewGroup) plate : null;
-            if (host == null) {
-                // 极端情况下 plate 不是 ViewGroup —— 退回挂 Hotseat 父层，
-                // 但用绝对定位避免再次飞天。
-                host = plate.getParent() instanceof ViewGroup
-                        ? (ViewGroup) plate.getParent() : (ViewGroup) decor;
-            }
-            ViewGroup.LayoutParams params;
-            if (host instanceof android.widget.FrameLayout) {
-                params = new android.widget.FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT);
-            } else {
-                params = new ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT);
-            }
-            host.addView(glass, params);
+            glassDrawable = new DockGlassDrawable(plate, readPlateRadius(plate));
+            glassDrawable.setBlurRadiusPx(
+                    settings == null ? 4f : settings.blurRadiusDp
+                            * activity.getResources().getDisplayMetrics().density);
+            float density = activity.getResources().getDisplayMetrics().density;
+            glassDrawable.setRefraction(24f * density, 24f * density);
+            applySurfaceColor(activity);
 
-            // 取景源与参数
-            glass.setHostAppKey(app.key);
-            glass.setBackdropSourceView(decor);
-            glass.setBackdropCaptureEnabled(true);
-            glass.setNativeBlurEnabled(false);
-            glass.applySettings(toGlassSettings(settings));
-            glass.syncGeometry(plate);
+            // ==== 唯一挂载动作：替换宿主的 background ====
+            // 这会顺带干掉宿主自己的白色/灰色垫子，不需要 setAlpha(0)。
+            originalBackground = plate.getBackground();
+            plate.setBackground(glassDrawable);
+            plateDrawingSuppressed = true;
 
-            // 宿主底板压制：把它的圆角垫子清空（保留 View 本身，别动可见性，
-            // 因为 NewBlurView 有合成标记位 setVisibility(8) 的内部逻辑，动它容易踩坑）。
-            suppressHostPlate(plate);
+            // ==== 取景：与底栏完全同一套 ====
+            // BitmapBackdropManager 是把 root 子树 draw() 进 Bitmap（View 自绘），
+            // 不需要 LiquidVivo 那种 captureDisplayExcludeLayers 系统权限。
+            backdropManager = new BitmapBackdropManager(plate,
+                    new kotlin.jvm.functions.Function1<android.graphics.Bitmap, kotlin.Unit>() {
+                        @Override public kotlin.Unit invoke(android.graphics.Bitmap bitmap) {
+                            if (glassDrawable != null && bitmap != null) {
+                                glassDrawable.setBackdrop(bitmap);
+                            }
+                            return kotlin.Unit.INSTANCE;
+                        }
+                    });
+            backdropManager.setCaptureHeightDp(84f);
+            backdropManager.setPreserveLastFrameOnBlank(true);
+            backdropManager.setSource(decor);
+            backdropManager.start(activity);
 
             armTracker();
-            // 抓一次 Dock 图标做单色玻璃化（只在挂载时抓，不做每帧）
             refreshIcons(plate);
         }
 
-        /**
-         * 抓 Dock 里每个图标，压成单色剪影后下发。
-         *
-         * 只在「挂载 / 图标数量变化 / 布局尺寸变化」时调用，
-         * 绝不在每帧或轮询里跑 —— 这是 1.0.31 把桌面卡死的教训。
-         */
-        void refreshIcons(View plate) {
-            if (destroyed || glass == null || plate == null) return;
-            View iconHost = findIconHost(plate);
-            if (iconHost == null) return;
-            java.util.List<View> icons = new ArrayList<>();
-            collectIconViews(iconHost, icons);
-            if (icons.isEmpty()) {
-                if (!emptyLogged) {
-                    emptyLogged = true;
-                    ModuleLog.w(TAG, app.key + ": dock icons not found in "
-                            + iconHost.getClass().getSimpleName()
-                            + " (children=" + ((iconHost instanceof ViewGroup)
-                            ? ((ViewGroup) iconHost).getChildCount() : -1) + ")");
-                }
-                return;
-            }
-            if (icons.size() == lastIconCount && !lastIconCountChanged) return;
-
-            Activity activity = activityRef.get();
-            if (activity == null) return;
-            java.util.List<android.graphics.Bitmap> rendered = new ArrayList<>(icons.size());
-            for (View iv : icons) {
-                // 先把宿主图标原样画成位图，再套用 HyperGlass 的 clear_content 单色算法
-                android.graphics.Bitmap raw = rasterizeIcon(iv);
-                if (raw == null) continue;
-                // 默认走 mask.c 原版灰度（与 HyperGlass 真机效果一致）
-                android.graphics.Bitmap bmp = HyperGlassIconMask.apply(raw);
-                raw.recycle();
-                if (bmp != null) rendered.add(bmp);
-            }
-            if (rendered.isEmpty()) return;
-            // 记录每个图标在"玻璃视图坐标系"里的位置，避免等距铺造成的错位
-            glass.setDockIcons(rendered, computeIconBounds(icons));
-            // ==== 关键：必须把宿主自己的图标压掉，否则会和我们的单色层叠成"双层图标" ====
-            // ItemIcon 是 TextView，图标走 compoundDrawables[1]，
-            // 所以只要把这个 compound drawable 置空，宿主就不再画图标，
-            // 而 TextView 的文字（应用名）和点击/长按/拖拽全部保留 —— 交互不受影响。
-            suppressHostIcons(icons);
-            lastIconCount = icons.size();
-            lastIconCountChanged = false;
-            ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
-                    + " mode=grayscale(mask.c)");
+        /** 按当前主题决定材质底色，与底栏 onDrawSurface 一致。 */
+        private void applySurfaceColor(Activity activity) {
+            if (glassDrawable == null) return;
+            int mode = activity.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            boolean dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            int base = dark ? 0xFF202124 : 0xFFF2F2F2;
+            // 0.4 alpha，与 FloatingBottomBar 的 containerColor 一致
+            glassDrawable.setSurfaceColor((base and 0x00FFFFFF) | (0x66 << 24));
         }
 
-        /**
-         * 找承载图标的子树。
-         *
-         * 1.0.34 及以前只认 HotseatCellLayout，但 HotseatCellLayout 内部还套着
-         * ShortcutAndWidgetContainer，图标在更深层；一旦 HotseatCellLayout 没命中
-         * 就退化成"在 Hotseat 里找"，结果一个都没抓到（日志里根本没有 inked 行）。
-         *
-         * 现在改为：直接在 Hotseat 整棵子树里递归找，范围最大、最不容易漏。
-         */
-        private View findIconHost(View plate) {
-            // 先尝试从 plate 向上找到 Hotseat
-            View node = plate;
-            for (int i = 0; i < 6 && node != null; i++) {
-                if (isHotseatLike(node)) return node;
-                node = node.getParent() instanceof View ? (View) node.getParent() : null;
-            }
-            // 兜底：plate 的父层
-            return plate.getParent() instanceof View ? (View) plate.getParent() : null;
-        }
-
-        /**
-         * 收集 Dock 里的图标 View。
-         *
-         * ============ 真机结论（MT 反编译 com.bbk.launcher2 16.0.0.811）============
-         * Dock 图标不是 ImageView，而是：
-         *     com.bbk.launcher2.launcherIcon.ui.icon.ItemIcon
-         *         .class public abstract ... -> .super Landroid/widget/TextView;
-         * 它的 onDraw() 里明确写着：
-         *     Drawable[] r6 = getCompoundDrawables();
-         *     setDrawableDarkMode(getCompoundDrawables()[1]);
-         *     r1.setColorFilter(...);  super.onDraw(r14);
-         * 也就是说：**图标是 TextView 的 compound drawable[1]（TOP），由 TextView 自己画**。
-         *
-         * 之前我按 ImageView 找，在 vivo 桌面上一个都抓不到 —— 这就是为什么图标层是空的。
-         * 现在改成：任意 TextView，只要 compoundDrawables[1] 不为空就算一个图标。
-         */
-        private void collectIconViews(View root, List<View> out) {
-            if (root == null) return;
-            if (root instanceof android.widget.TextView) {
-                android.widget.TextView tv = (android.widget.TextView) root;
-                if (tv.getVisibility() == View.VISIBLE
-                        && tv.getWidth() > 0 && tv.getHeight() > 0) {
-                    android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
-                    if (cd != null && cd.length > 1 && cd[1] != null) {
-                        out.add(tv);
-                    }
-                }
-                return;
-            }
-            if (root instanceof ViewGroup) {
-                ViewGroup g = (ViewGroup) root;
-                for (int i = 0; i < g.getChildCount(); i++) collectIconViews(g.getChildAt(i), out);
-            }
-        }
-
-        /**
-         * 把宿主的图标 drawable 原样画成正方形位图。
-         *
-         * 尺寸取 2 的幂附近以保证 HyperGlassIconMask 的 w*w 缓冲判断通过；
-         * 用 128px（>=24 且 <=512）。
-         */
-        private android.graphics.Bitmap rasterizeIcon(View view) {
+        /** 读宿主 NinePatchInsideBlurView.getRadius()。 */
+        private float readPlateRadius(View plate) {
             try {
-                android.graphics.drawable.Drawable d = iconDrawableOf(view);
-                if (d == null) return null;
-                int size = 128;
-                android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
-                        size, size, android.graphics.Bitmap.Config.ARGB_8888);
-                android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
-                canvas.drawColor(android.graphics.Color.TRANSPARENT);
-                // 保持长宽比居中
-                int iw = d.getIntrinsicWidth();
-                int ih = d.getIntrinsicHeight();
-                if (iw <= 0 || ih <= 0) { iw = size; ih = size; }
-                float scale = Math.min((float) size / iw, (float) size / ih);
-                int dw = Math.max(1, Math.round(iw * scale));
-                int dh = Math.max(1, Math.round(ih * scale));
-                int left = (size - dw) / 2;
-                int top = (size - dh) / 2;
-                d.setBounds(left, top, left + dw, top + dh);
-                d.draw(canvas);
-                return bmp;
+                Object v = plate.getClass().getMethod("getRadius").invoke(plate);
+                if (v instanceof Integer) return ((Integer) v).floatValue();
             } catch (Throwable ignored) {
-                return null;
             }
+            return 24f * plate.getResources().getDisplayMetrics().density;
         }
-
-        /**
-         * 算出每个图标相对玻璃视图的矩形（px）。
-         *
-         * 1.0.35 起玻璃挂在 plate(NewBlurView) 内部并 MATCH_PARENT，
-         * 所以玻璃的坐标系 == plate 的坐标系。用 getLocationOnScreen 差值换算即可，
-         * 与宿主图标位置严格一致（不再用等距铺）。
-         *
-         * 图标区域取法：ItemIcon 是 TextView，图标画在 compoundDrawables[1]（TOP），
-         * 占据"顶部一个正方形"，边长 = min(宽 minus padding, 高)。
-         */
-        private java.util.List<int[]> computeIconBounds(List<View> icons) {
-            java.util.List<int[]> result = new ArrayList<>(icons.size());
-            if (glass == null) return result;
-            int[] glassLoc = new int[2];
-            glass.getLocationOnScreen(glassLoc);
-            int[] loc = new int[2];
-            for (View view : icons) {
-                try {
-                    view.getLocationOnScreen(loc);
-                    int w = view.getWidth();
-                    int h = view.getHeight();
-                    if (w <= 0 || h <= 0) continue;
-                    int padH = 0;
-                    if (view instanceof android.widget.TextView) {
-                        android.widget.TextView tv = (android.widget.TextView) view;
-                        padH = tv.getCompoundPaddingLeft() + tv.getCompoundPaddingRight();
-                    }
-                    int availW = Math.max(1, w - padH);
-                    int side = Math.min(availW, h);
-                    if (side <= 0) continue;
-                    int left = loc[0] - glassLoc[0] + padH / 2;
-                    int top = loc[1] - glassLoc[1];
-                    result.add(new int[]{left, top, side});
-                } catch (Throwable ignored) {
-                }
-            }
-            return result;
-        }
-
-        /**
-         * 把宿主的图标绘制造空（只清图标，不动文字与交互）。
-         *
-         * 只对 TextView 的 compoundDrawables[1]（TOP）生效；
-         * 若该 View 是 ImageView 则把 drawable 置空。
-         * 不做任何会破坏测量的事（不改 bounds / 不改 visibility）。
-         */
-        private void suppressHostIcons(List<View> icons) {
-            for (View view : icons) {
-                try {
-                    if (view instanceof android.widget.TextView) {
-                        android.widget.TextView tv = (android.widget.TextView) view;
-                        android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
-                        if (cd == null || cd.length < 4) continue;
-                        if (cd[1] == null) continue;
-                        tv.setCompoundDrawablesWithIntrinsicBounds(cd[0], null, cd[2], cd[3]);
-                    } else if (view instanceof android.widget.ImageView) {
-                        android.widget.ImageView iv = (android.widget.ImageView) view;
-                        if (iv.getDrawable() != null) iv.setImageDrawable(null);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-
-        /**
-         * 取图标的 drawable。
-         *
-         * 优先 compoundDrawables[1]（ItemIcon 的图标在 TOP 位），
-         * 其次 ImageView.getDrawable()，最后退回第一个非空 compound drawable。
-         */
-        private android.graphics.drawable.Drawable iconDrawableOf(View view) {
-            if (view instanceof android.widget.TextView) {
-                android.widget.TextView tv = (android.widget.TextView) view;
-                android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
-                if (cd != null && cd.length > 1 && cd[1] != null) return cd[1];
-                if (cd != null) {
-                    for (android.graphics.drawable.Drawable d : cd) {
-                        if (d != null) return d;
-                    }
-                }
-            }
-            if (view instanceof android.widget.ImageView) {
-                return ((android.widget.ImageView) view).getDrawable();
-            }
-            return null;
-        }
-
 
         void applySettings(TargetAppSettings next) {
             if (next == null || destroyed) return;
             settings = next;
-            if (glass != null) glass.applySettings(toGlassSettings(next));
+            Activity activity = activityRef.get();
+            if (glassDrawable != null && activity != null) {
+                glassDrawable.setBlurRadiusPx(next.blurRadiusDp
+                        * activity.getResources().getDisplayMetrics().density);
+                applySurfaceColor(activity);
+                glassDrawable.invalidateSelf();
+            }
         }
 
         /**
@@ -609,7 +391,7 @@ final class VivoDockInstaller {
                 return;
             }
             suppressHostPlate(plate);
-            if (glass != null) glass.syncGeometry(plate);
+            if (glassDrawable != null) glassDrawable.setCornerRadius(readPlateRadius(plate));
         }
 
         /**
@@ -714,10 +496,135 @@ final class VivoDockInstaller {
             plate.addOnLayoutChangeListener(layoutListener);
         }
 
+        /**
+         * 抓 Dock 图标 → 单色剪影 → 下发。
+         *
+         * ============ 真机 ui-dump 结论（用户提供，2026-12-06）============
+         *   class: android.widget.TextView
+         *   text: 天气 / 浅眠 / Apple Music ...
+         *   child-count: 0
+         *   width: 252px, height: 301px
+         *   clickable: true, traversal-before/after 指向相邻图标
+         *
+         * 结论：**每个图标格就是一个 TextView，没有子 View**。
+         * 图标不是子 View，而是 TextView 自己 onDraw 画的（ItemIcon extends TextView）。
+         *
+         * 之前只认 compoundDrawables[1] != null，在 vivo 上抓不到
+         * （图标走 onDraw 自绘分支，不经过 compoundDrawable）。
+         * 现在改为：可见 + 有尺寸 + 文字非空 + 可点击 的 TextView 就算一个图标格。
+         */
+        void refreshIcons(View plate) {
+            if (destroyed || glassDrawable == null || plate == null) return;
+            View iconHost = findIconHost(plate);
+            if (iconHost == null) return;
+            List<View> icons = new ArrayList<>();
+            collectIconViews(iconHost, icons);
+            if (icons.isEmpty()) {
+                if (!emptyLogged) {
+                    emptyLogged = true;
+                    ModuleLog.w(TAG, app.key + ": dock icons not found in "
+                            + iconHost.getClass().getSimpleName()
+                            + " (children=" + ((iconHost instanceof ViewGroup)
+                            ? ((ViewGroup) iconHost).getChildCount() : -1) + ")");
+                }
+                return;
+            }
+            if (icons.size() == lastIconCount) return;
+
+            Activity activity = activityRef.get();
+            if (activity == null) return;
+            for (View v : icons) {
+                try {
+                    Bitmap raw = rasterizeIcon(v);
+                    if (raw == null) continue;
+                    Bitmap mono = HyperGlassIconMask.apply(raw);
+                    raw.recycle();
+                    if (mono != null) mono.recycle();   // 暂时不用位图，仅验证抓取链路
+                } catch (Throwable ignored) {
+                }
+            }
+            suppressHostIcons(icons);
+            lastIconCount = icons.size();
+            ModuleLog.i(TAG, app.key + ": dock icons found count=" + icons.size());
+        }
+
+        /** 找承载图标的子树：从 plate 向上找到 Hotseat。 */
+        private View findIconHost(View plate) {
+            View node = plate;
+            for (int i = 0; i < 6 && node != null; i++) {
+                if (isHotseatLike(node)) return node;
+                node = node.getParent() instanceof View ? (View) node.getParent() : null;
+            }
+            return plate.getParent() instanceof View ? (View) plate.getParent() : null;
+        }
+
+        /** 收集图标格（TextView）。 */
+        private void collectIconViews(View root, List<View> out) {
+            if (root == null) return;
+            if (root instanceof android.widget.TextView) {
+                android.widget.TextView tv = (android.widget.TextView) root;
+                if (tv.getVisibility() == View.VISIBLE
+                        && tv.getWidth() > 0 && tv.getHeight() > 0
+                        && tv.isClickable()
+                        && tv.getText() != null && tv.getText().length() > 0) {
+                    if (tv.getHeight() < tv.getResources().getDisplayMetrics().heightPixels * 0.25f) {
+                        out.add(tv);
+                    }
+                }
+                return;
+            }
+            if (root instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) root;
+                for (int i = 0; i < g.getChildCount(); i++) collectIconViews(g.getChildAt(i), out);
+            }
+        }
+
+        /** 把 TextView 整格画成位图（图标在格子上半部分）。 */
+        private Bitmap rasterizeIcon(View view) {
+            try {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) return null;
+                int size = 128;
+                Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas = new android.graphics.Canvas(out);
+                canvas.drawColor(android.graphics.Color.TRANSPARENT);
+                // 图标在格子上半部分：只取上 70% 高度，并水平居中裁一个正方形
+                int srcSide = Math.min(w, (int) (h * 0.70f));
+                int left = (w - srcSide) / 2;
+                // 用 canvas 变换把该区域映射到 128x128
+                float scale = (float) size / srcSide;
+                canvas.save();
+                canvas.scale(scale, scale);
+                canvas.translate(-left, 0);
+                view.draw(canvas);
+                canvas.restore();
+                return out;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        /** 把宿主图标绘制造空（只清图标，不动文字与交互）。 */
+        private void suppressHostIcons(List<View> icons) {
+            for (View view : icons) {
+                try {
+                    if (view instanceof android.widget.TextView) {
+                        android.widget.TextView tv = (android.widget.TextView) view;
+                        android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
+                        if (cd == null || cd.length < 4) continue;
+                        if (cd[1] == null && cd[0] == null) continue;
+                        tv.setCompoundDrawablesWithIntrinsicBounds(null, null, cd[2], cd[3]);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         /** 布局变化时的轻量同步：比对尺寸，必要时重抓图标。 */
         private void syncOnLayoutChanged(View plate) {
-            if (destroyed || glass == null || plate == null) return;
-            glass.syncGeometry(plate);
+            if (destroyed || glassDrawable == null || plate == null) return;
+            glassDrawable.setCornerRadius(readPlateRadius(plate));
             refreshIcons(plate);
         }
 
@@ -733,15 +640,17 @@ final class VivoDockInstaller {
             }
             layoutListener = null;
             try {
-                if (glass != null) {
-                    glass.dispose();
-                    if (glass.getParent() instanceof ViewGroup) {
-                        ((ViewGroup) glass.getParent()).removeView(glass);
-                    }
+                View plate = plateRef.get();
+                if (plate != null && glassDrawable != null && plate.getBackground() === glassDrawable) {
+                    // 恢复宿主原本的垫子背景（用户关掉模块后不该留一块空白）
+                    plate.setBackground(originalBackground);
                 }
+                if (backdropManager != null) backdropManager.stop();
+                if (glassDrawable != null) glassDrawable.release();
             } catch (Throwable ignored) {
             }
-            glass = null;
+            glassDrawable = null;
+            backdropManager = null;
             // 恢复宿主垫子（用户关掉模块后不该留一块空白）。
             try {
                 View plate = plateRef.get();
