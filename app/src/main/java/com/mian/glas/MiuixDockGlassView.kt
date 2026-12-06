@@ -78,6 +78,7 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
     private val settingsState = mutableStateOf(GlassSettings.defaults())
     private val cornerRadiusDpState = mutableFloatStateOf(DEFAULT_CORNER_DP)
     private val generationState = mutableIntStateOf(0)
+    private var hostAppKeyState: String = ""
 
     // ---- 取景：直接复用底栏那套 BitmapBackdropManager（同 package，internal 可见） ----
     private val backdropManagerDelegate = lazy(LazyThreadSafetyMode.NONE) {
@@ -141,6 +142,14 @@ class MiuixDockGlassView(context: Context) : FrameLayout(context),
     }
 
     // ================= 对外接口（与 MiuixGlassNavView 同名，便于调用方统一处理） =================
+
+    /**
+     * 记录注入宿主 key。Dock 目前不用它做图标/文案分支，但保持与
+     * MiuixGlassNavView 一致的方法签名，便于日志与后续扩展。
+     */
+    fun setHostAppKey(key: String?) {
+        hostAppKeyState = key ?: ""
+    }
 
     fun applySettings(settings: GlassSettings?) {
         val next = settings ?: GlassSettings.defaults()
