@@ -582,18 +582,40 @@ final class VivoDockInstaller {
         }
 
         /** 收集图标格（TextView）。 */
+        /**
+         * 收集 Dock 图标格。
+         *
+         * ==== 1.0.39：放宽判定 + 加逐项日志 ====
+         * 日志一直是 "dock icons not found in Hotseat (children=5)"，
+         * 说明前面的判定（isClickable + 文字非空 + compoundDrawable）全部落空。
+         *
+         * 用户给的真机 ui-dump 是：
+         *   class=android.widget.TextView, child-count=0, 252x301px,
+         *   text=天气, clickable=true
+         * 但抓不到，可能是：
+         *   · 图标 TextView 的 clickable 挂在祖先上（false）
+         *   · 那一层还没 inflate 完
+         * 所以现在：**只要是合理尺寸的 TextView 就收**，
+         * 并把每个候选的 类名/文字/尺寸/clickable 全打出来，便于一次确认。
+         */
         private void collectIconViews(View root, List<View> out) {
             if (root == null) return;
             if (root instanceof android.widget.TextView) {
                 android.widget.TextView tv = (android.widget.TextView) root;
-                if (tv.getVisibility() == View.VISIBLE
-                        && tv.getWidth() > 0 && tv.getHeight() > 0
-                        && tv.isClickable()
-                        && tv.getText() != null && tv.getText().length() > 0) {
-                    if (tv.getHeight() < tv.getResources().getDisplayMetrics().heightPixels * 0.25f) {
-                        out.add(tv);
-                    }
+                int w = tv.getWidth();
+                int h = tv.getHeight();
+                boolean visible = tv.getVisibility() == View.VISIBLE;
+                int screenH = tv.getResources().getDisplayMetrics().heightPixels;
+                boolean reasonable = w > 0 && h > 0 && h < screenH * 0.25f;
+                String text = tv.getText() == null ? "" : tv.getText().toString();
+                if (iconProbeLogged < MAX_PROBE_LOG) {
+                    iconProbeLogged++;
+                    ModuleLog.i(TAG, "icon candidate: " + tv.getClass().getSimpleName()
+                            + " text='" + text + "' " + w + "x" + h
+                            + " vis=" + visible + " click=" + tv.isClickable()
+                            + " -> " + ((visible && reasonable) ? "TAKE" : "skip"));
                 }
+                if (visible && reasonable) out.add(tv);
                 return;
             }
             if (root instanceof ViewGroup) {
@@ -601,6 +623,9 @@ final class VivoDockInstaller {
                 for (int i = 0; i < g.getChildCount(); i++) collectIconViews(g.getChildAt(i), out);
             }
         }
+
+        private int iconProbeLogged = 0;
+        private static final int MAX_PROBE_LOG = 30;
 
         /** 把 TextView 整格画成位图（图标在格子上半部分）。 */
         private Bitmap rasterizeIcon(View view) {

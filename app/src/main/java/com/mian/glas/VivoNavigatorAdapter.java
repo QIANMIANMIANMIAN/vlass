@@ -371,8 +371,14 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             //     vivo_app_store: rebind bar android.widget.TabWidget -> android.widget.FrameLayout
             // 几何兜底把包裹用的 FrameLayout 也算了进来，于是绑到了错误的 View。
             // 现在收紧到只认类名，不再用 id/几何做兜底。
+            // ==== 1.0.39：商店按真机 AUDIT 日志改判 ====
+            // 审计证明：tab_container(1260x252) 里装着 TabWidget(1260x189)，
+            // 两者底对齐，差 63px。用户看到的"白底"就是那 63px 露出的页面底色(#FFF8F8F8)。
+            // 所以玻璃必须按 **tab_container** 的尺寸铺（252），而不是 TabWidget（189）。
+            String idName = entryNameOf(view);
             boolean navLike = name.endsWith("VBottomNavigationView")
-                    || name.endsWith("VBottomNavigationShadow");
+                    || name.endsWith("VBottomNavigationShadow")
+                    || "tab_container".equals(idName);
             if (!navLike) continue;
             view.getLocationOnScreen(location);
             int top = location[1];
@@ -840,10 +846,37 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return result;
     }
 
-    private static boolean isTabItem(View view) {
-        return matchesClass(view.getClass(), "com.originui.widget.navigation.navigation.VNavMenuItem")
-                || matchesClass(view.getClass(), "com.bbk.appstore.ui.tab.TabView")
-                || matchesClass(view.getClass(), "com.android.notes.widget.navigation.NavigationItemView");
+    /**
+     * 判断一个 View 是不是"页签项"。
+     *
+     * ==== 1.0.39：按真机 AUDIT 日志补上应用商店 ====
+     * 审计日志（vivo_app_store）里底栏长这样：
+     *     TabWidget  id=android:tabs         1260x189
+     *     TabView    id=rl_tab_container      252x189  @0 / @252 / @504 / @756 / @1008
+     *     LottieAnimationView id=lottie_view   84x84
+     *     TextView   id=textview               78x54
+     * 一共 **5 个 TabView**，但模块日志一直只有 tabs=2。
+     *
+     * 原因：原来的类名写的是 com.bbk.appstore.ui.tab.TabView（LiquidVivo 时期的旧名），
+     * 实际类名在 10.6.39.5 上已经变了，精确匹配落空，
+     * 于是退回"按类名分组取最多"的启发式，只凑到 2 个。
+     *
+     * 现在改成：**只要父容器是 TabWidget，并且 id 是页签容器，就当作页签**。
+     * 这条判据不依赖混淆后的类名，也不怕换版本。
+     */
+    private boolean isTabItem(View view) {
+        if (view == null) return false;
+        if (matchesClass(view.getClass(), "com.originui.widget.navigation.navigation.VNavMenuItem")) return true;
+        if (matchesClass(view.getClass(), "com.android.notes.widget.navigation.NavigationItemView")) return true;
+        if (matchesClass(view.getClass(), "com.bbk.appstore.ui.tab.TabView")) return true;
+        // ==== 通用判据：TabWidget 的直接子节点 ====
+        View parent = view.getParent() instanceof View ? (View) view.getParent() : null;
+        if (parent != null && "android.widget.TabWidget".equals(parent.getClass().getName())) {
+            return true;
+        }
+        // ==== 次判据：id 名是页签容器（rl_tab_container 等） ====
+        String idName = entryNameOf(view);
+        return idName.contains("tab_container") || idName.contains("tab_item");
     }
 
     /** 宿主换版本时常把页签做成子类，按继承链匹配，别用 == 比较类名。 */
@@ -1197,12 +1230,16 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (now - lastChromePass < 400L) return;
         lastChromePass = now;
         try {
+            // 1.0.39：不再对宿主底栏用 setAlpha(0)
+            // 真机 AUDIT 证明它本来就 bg=none，alpha 压制只会把宿主布局推到异常位置
+            // （TabWidget 曾出现在 @0,9716，而屏幕高仅 2800）。
             if (!nativePassthrough) {
-                if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+                if (bar.getBackground() != null) bar.setBackground(null);
+                if (bar.getElevation() != 0f) bar.setElevation(0f);
                 View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
                 if (parent != null && parent.getHeight() > 0
                         && parent.getHeight() <= dp(160f)) {
-                    if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+                    if (parent.getBackground() != null) parent.setBackground(null);
                 }
             }
             hideStorageHint(bar);
@@ -1474,7 +1511,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 // 详见 VivoClockBar：一次清干净，之后只在布局变化时重做，不做每帧压制。
                 VivoClockBar.normalize(activity, bar);
             }
-            if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
+            // ==== 1.0.39：不再对宿主的底栏 View 用 setAlpha(0) ====
+            // 真机 AUDIT 日志暴露了副作用：
+            //     AUDIT TabWidget id=android:tabs ... @0,9716     ← 屏幕高只有 2800
+            // 底栏被挪到了远超屏幕的 Y 坐标，说明 setAlpha 触发了宿主自己的布局重算。
+            // 而且日志证明它本来就 bg=none，根本不需要 alpha 压制。
+            // 改为：只清 background / foreground / elevation，不动 alpha。
 
             View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
             if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
@@ -1739,7 +1781,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             @Override public boolean onPreDraw() {
                 View bar = cachedBar;
                 if (bar != null && bar.isAttachedToWindow()) {
-                    if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+                    // 1.0.39：去掉每帧 setAlpha(0)（会把宿主布局推到异常位置）
                     VivoMaterialSuppressor.suppress(bar);
                     // VBottomNavigationView 会在每次 uiMode/主题/模糊状态变化时重新 applyBgMode，
                     // 白卡随时可能被宿主自己画回来。这里每帧压一次（纯反射+判空，成本可忽略）。
