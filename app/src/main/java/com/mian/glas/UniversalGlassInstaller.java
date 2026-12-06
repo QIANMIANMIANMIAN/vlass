@@ -401,7 +401,7 @@ public final class UniversalGlassInstaller {
             nav.setCoolapkLegacyPreservePhysicalCoordinates(
                     adapter.preservePhysicalBackdropCoordinates()
             );
-            nav.setIconMode(app.key.startsWith("vivo_") ? 4
+            nav.setIconMode(app.key.startsWith("vivo_") ? 2
                     : LiquidTabPortAdapter.supports(app) ? 4
                     : LiquidTabNavigationRules.supports(app) ? 3 : 2);
             // Apply the host-specific appearance before publishing a host-specific label count.

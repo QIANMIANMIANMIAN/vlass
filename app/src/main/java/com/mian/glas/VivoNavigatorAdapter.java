@@ -164,7 +164,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         Map<View, List<View>> groups = new LinkedHashMap<>();
         int[] location = new int[2];
         for (View view : all) {
-            if (!itemClass.equals(view.getClass().getName())) continue;
+            if (!matchesClass(view.getClass(), itemClass)) continue;
             if (!view.isAttachedToWindow() || !view.isShown()) continue;
             View parent = view.getParent() instanceof View ? (View) view.getParent() : null;
             if (parent == null) continue;
@@ -299,7 +299,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
 
     private MiuixGlassNavView boundNav;
     private long lastTickAt;
-    private int lastBarVisibility = -1;
+    private int lastVisibilitySignature = Integer.MIN_VALUE;
     private int lastIconSelected = Integer.MIN_VALUE;
     private boolean iconBusyLast;
     private boolean lastFullscreen;
@@ -307,7 +307,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     void bindNav(MiuixGlassNavView nav) {
         boundNav = nav;
         if (icons != null && icons.length > 0) nav.setNavigationIconBitmaps(icons);
+        if (!audited && ("vivo_app_store".equals(app.key) || "vivo_gallery".equals(app.key))) {
+            audited = true;
+            final VivoNavigatorAdapter self = this;
+            nav.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { self.auditBottomStrip(); } catch (Throwable ignored) {}
+                }
+            }, 1200L);
+        }
     }
+
+    private boolean audited;
 
     /** 图标是否正处在动画/按压中——这时必须连续重采样，"抓一帧就冻住"就是从这来的。 */
     private boolean iconsBusy() {
@@ -330,17 +341,20 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return false;
     }
 
+    /**
+     * 连续采样：动画跑的时候每帧都重抓，玻璃上的图标才会跟着动。
+     * 只要有一格抓不到（宿主还没把 drawable 摆好），就整批不发布，
+     * 避免"只截到一帧"的空窗。
+     */
     private void recaptureIcons() {
         if (tabs.isEmpty()) return;
         Bitmap[] next = new Bitmap[tabs.size()];
-        for (int i = 0; i < tabs.size(); i++) next[i] = rasterizeIcon(tabs.get(i));
-        boolean same = icons != null && icons.length == next.length;
-        if (same) {
-            for (int i = 0; i < next.length; i++) {
-                if (icons[i] != next[i]) { same = false; break; }
-            }
+        for (int i = 0; i < tabs.size(); i++) {
+            Bitmap bitmap = rasterizeIcon(tabs.get(i));
+            if (bitmap == null && icons != null && i < icons.length) bitmap = icons[i];
+            if (bitmap == null) return; // 不发布残缺帧
+            next[i] = bitmap;
         }
-        if (same) return;
         icons = next;
         cachedIcons = next.clone();
         if (boundNav != null) boundNav.setNavigationIconBitmaps(next);
@@ -354,14 +368,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private void tickFrame() {
         View bar = cachedBar;
         if (bar == null || !bar.isAttachedToWindow()) return;
-        long now = android.os.SystemClock.uptimeMillis();
-        int visibility = bar.getVisibility();
-        if (visibility != lastBarVisibility) {
-            lastBarVisibility = visibility;
+        // 宿主的可见性信号不止 visibility：相册会平移/隐藏整条底栏。
+        int signature = visibilitySignature(bar);
+        if (signature != lastVisibilitySignature) {
+            lastVisibilitySignature = signature;
             UniversalGlassInstaller.onHostBarVisibilityChanged(activity);
         }
-        if (now - lastTickAt < 80L) return;
-        lastTickAt = now;
         if ("vivo_gallery".equals(app.key)) {
             boolean fullscreen = coveredByFullscreenSibling() || fullscreenImageVisible();
             if (fullscreen != lastFullscreen) {
@@ -369,15 +381,31 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 UniversalGlassInstaller.onHostBarVisibilityChanged(activity);
             }
         }
-        if (tabs.isEmpty()) return;
-        boolean busy = iconsBusy();
-        int selected = detectSelectedIndexLight();
-        // 只在动画停下来之后抓：动画中间帧会把图标抓成"压缩/变形"的样子。
-        if (!busy && (iconBusyLast || selected != lastIconSelected)) {
-            lastIconSelected = selected;
-            recaptureIcons();
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastTickAt < ICON_CAPTURE_INTERVAL_MS) return;
+        lastTickAt = now;
+        if (tabs.isEmpty()) {
+            // 底栏在但页签还没解析出来（时钟启动时会这样）：持续重试，别退回静态文案。
+            refresh();
+            return;
         }
-        iconBusyLast = busy;
+        recaptureIcons();
+    }
+
+    /** 底栏是否"还在原位显示"的复合信号。任何一项变了都说明宿主改了状态。 */
+    private int visibilitySignature(View bar) {
+        int signature = bar.getVisibility();
+        signature = signature * 31 + (bar.isShown() ? 1 : 0);
+        signature = signature * 31 + Math.round(bar.getTranslationY());
+        View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+        if (parent != null) {
+            signature = signature * 31 + parent.getVisibility();
+            signature = signature * 31 + (parent.isShown() ? 1 : 0);
+            signature = signature * 31 + Math.round(parent.getTranslationY());
+        }
+        View row = tabs.isEmpty() ? null : (View) tabs.get(0).getParent();
+        if (row != null) signature = signature * 31 + row.getVisibility();
+        return signature;
     }
 
     private int detectSelectedIndexLight() {
@@ -551,10 +579,17 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     }
 
     private static boolean isTabItem(View view) {
-        String name = view.getClass().getName();
-        return "com.originui.widget.navigation.navigation.VNavMenuItem".equals(name)
-                || "com.bbk.appstore.ui.tab.TabView".equals(name)
-                || "com.android.notes.widget.navigation.NavigationItemView".equals(name);
+        return matchesClass(view.getClass(), "com.originui.widget.navigation.navigation.VNavMenuItem")
+                || matchesClass(view.getClass(), "com.bbk.appstore.ui.tab.TabView")
+                || matchesClass(view.getClass(), "com.android.notes.widget.navigation.NavigationItemView");
+    }
+
+    /** 宿主换版本时常把页签做成子类，按继承链匹配，别用 == 比较类名。 */
+    private static boolean matchesClass(Class<?> type, String name) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (name.equals(current.getName())) return true;
+        }
+        return false;
     }
 
     private List<View> directChildren(View bar) {
@@ -643,55 +678,104 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
-    /** 直接绘制宿主图标 View 当前帧，避免改它自己的 bounds 造成的"只截一帧/被压扁"。 */
-    private Bitmap rasterizeIcon(View item) {
-        ImageView icon = iconViewOf(item);
-        if (icon != null) {
-            Bitmap drawn = drawViewMask(icon);
-            if (drawn != null) return drawn;
-        }
-        if (icon != null) return rasterize(icon.getDrawable(), icon);
-        return rasterize(null, null);
-    }
+    /**
+     * 图标捕获：对齐 LiquidVivo 的 GalleryTabInk。
+     *
+     * 关键点（之前一直没做对的地方）：
+     *  1. 复制 drawable 之后要 copy.setState(image.getDrawableState()) + setLevel + jumpToCurrentState()，
+     *     把状态过渡"走完"；不这么做，抓到的就是动画中间帧（图标被截/被压扁）。
+     *  2. 用 drawable 自己的 bounds 和 ImageView 的 matrix 画，而不是硬按 intrinsic 尺寸铺满正方形，
+     *     这样宿主对图标做的缩放（点击动画）会被如实还原。
+     *  3. 连续采样（≤30Hz）。动画期间每一帧都重新抓，玻璃底栏上的图标才跟着动，而不是停在第一帧。
+     */
+    private static final int ICON_CAPTURE_INTERVAL_MS = 33;
 
-    private Bitmap drawViewMask(View view) {
-        if (view == null || !view.isShown()) return null;
-        int width = view.getWidth();
-        int height = view.getHeight();
-        if (width <= 0 || height <= 0) return null;
-        try {
-            int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
-            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            // 只画图标本身，不画 ImageView 的 background/ripple，否则遮罩会变成圆角色块。
-            Drawable drawable = view instanceof ImageView ? ((ImageView) view).getDrawable() : null;
-            if (drawable != null) {
-                Drawable.ConstantState state = drawable.getConstantState();
-                Drawable copy = state != null
-                        ? state.newDrawable(activity.getResources()).mutate() : drawable;
-                copy.clearColorFilter();
-                copy.setAlpha(255);
-                applyHostTint(copy, (ImageView) view);
-                drawFitted(canvas, copy, size);
-            } else {
-                float scale = Math.min((float) size / width, (float) size / height);
-                canvas.save();
-                canvas.translate((size - width * scale) / 2f, (size - height * scale) / 2f);
-                canvas.scale(scale, scale);
-                view.draw(canvas);
-                canvas.restore();
-            }
-            return bitmap;
-        } catch (Throwable ignored) {
+    private Bitmap rasterizeIcon(View item) {
+        if (item == null) return null;
+        int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        boolean drew = drawIconLeaves(canvas, item, size, 0);
+        if (!drew) {
+            bitmap.recycle();
             return null;
         }
+        // 归一化成纯 alpha 遮罩，颜色交给渲染层按选中态 tint（选中黑、未选中灰）。
+        Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
+        wash.setColor(Color.WHITE);
+        wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        canvas.drawRect(0, 0, size, size, wash);
+        return hasPixels(bitmap) ? bitmap : null;
     }
 
-    /**
-     * 按图标自身宽高比把它画进 size×size 的方格中间。
-     * 之前直接 setBounds(0,0,size,size) 会把不是正方形的图标拉扁，
-     * 看起来就是"图标样子不对/被吞了"。
-     */
+    /** 把一个页签里的图标叶子画进方块，返回是否画到了东西。 */
+    private boolean drawIconLeaves(Canvas canvas, View view, int size, int depth) {
+        if (view == null || depth > 4) return false;
+        if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.01f) return false;
+        if (view instanceof ImageView) {
+            ImageView image = (ImageView) view;
+            Drawable source = image.getDrawable();
+            if (source == null) return false;
+            if (image.getWidth() <= 0 || image.getHeight() <= 0) return false;
+            Drawable copy = null;
+            try {
+                Drawable.ConstantState state = source.getConstantState();
+                copy = state != null ? state.newDrawable(activity.getResources()).mutate() : null;
+            } catch (Throwable ignored) {
+            }
+            if (copy == null) return false;
+            try {
+                copy.setState(image.getDrawableState());
+                copy.setLevel(source.getLevel());
+                copy.jumpToCurrentState();
+                copy.clearColorFilter();
+                copy.setAlpha(255);
+                // 宿主用 imageTintList 着色的图标，drawable 本身通常是纯白/纯黑，
+                // 这里取当前状态色补上，保证遮罩的"形状"完整（颜色最后统一洗掉）。
+                applyHostTint(copy, image);
+                Rect bounds = source.getBounds();
+                if (bounds == null || bounds.isEmpty()) {
+                    copy.setBounds(0, 0,
+                            Math.max(1, copy.getIntrinsicWidth()),
+                            Math.max(1, copy.getIntrinsicHeight()));
+                } else {
+                    copy.setBounds(bounds);
+                }
+                canvas.save();
+                // 让 ImageView 的绘制区域映射到方块里：图标在方块中居中并保持宽高比。
+                float scale = Math.min((float) size / image.getWidth(), (float) size / image.getHeight());
+                canvas.translate((size - image.getWidth() * scale) / 2f, (size - image.getHeight() * scale) / 2f);
+                canvas.scale(scale, scale);
+                canvas.translate(image.getPaddingLeft(), image.getPaddingTop());
+                canvas.concat(image.getImageMatrix());
+                copy.draw(canvas);
+                canvas.restore();
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (drawIconLeaves(canvas, group.getChildAt(i), size, depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasPixels(Bitmap bitmap) {
+        if (bitmap == null) return false;
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        for (int y = 0; y < height; y += 3) {
+            for (int x = 0; x < width; x += 3) {
+                if (Color.alpha(bitmap.getPixel(x, y)) > 8) return true;
+            }
+        }
+        return false;
+    }
+
     private static void drawFitted(Canvas canvas, Drawable drawable, int size) {
         int intrinsicWidth = drawable.getIntrinsicWidth();
         int intrinsicHeight = drawable.getIntrinsicHeight();
@@ -712,47 +796,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         drawable.draw(canvas);
     }
 
-    private static ImageView iconViewOf(View view) {
-        if (view instanceof ImageView) {
-            if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.01f) return null;
-            ImageView image = (ImageView) view;
-            if (image.getDrawable() == null) return null;
-            return image;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                ImageView found = iconViewOf(group.getChildAt(i));
-                if (found != null) return found;
-            }
-        }
-        return null;
-    }
-
-    private Bitmap rasterize(Drawable drawable, ImageView owner) {
-        if (drawable == null) return null;
-        try {
-            // 直接复用宿主 Drawable 会改掉它自己的 bounds/alpha，宿主下一帧重绘时就把图标画坏了
-            // （看起来像只截了一帧、被压扁）。这里复制一份再画。
-            Drawable copy = drawable;
-            Drawable.ConstantState state = drawable.getConstantState();
-            if (state != null) {
-                Drawable fresh = state.newDrawable(activity.getResources());
-                if (fresh != null) copy = fresh.mutate();
-            }
-            int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
-            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            copy.clearColorFilter();
-            copy.setAlpha(255);
-            if (owner != null) applyHostTint(copy, owner);
-            drawFitted(canvas, copy, size);
-            return bitmap;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     /** 把宿主原底栏连同它的行容器一起透明掉，只留下承载页签的隐藏视图。 */
     private long lastChromePass;
 
@@ -771,6 +814,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
             clearChrome(bar);
+            killBottomPlates(bar);
             VivoMaterialSuppressor.suppressBar(activity, bar, 400, chromeIds(), app.packageName);
             armFrameSuppressor();
         } catch (Throwable ignored) {}
@@ -835,6 +879,92 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 if (parent.getAlpha() != 0f) parent.setAlpha(0f);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 商店/笔记的底栏外面还有一层或几层"白板"（背景板、渐变遮罩、分割线容器）。
+     * 这个版本资源名被混淆了，按名字找不到，所以改成按几何+绘制方式识别：
+     * 与底栏同一水平带、宽度过半屏、高度不超过 300dp 的可见兄弟节点，一律清背景/清图/透明。
+     */
+    private void killBottomPlates(View bar) {
+        if (bar == null || !(bar.getParent() instanceof ViewGroup)) return;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int[] barLocation = new int[2];
+        int[] viewLocation = new int[2];
+        bar.getLocationOnScreen(barLocation);
+        int barTop = barLocation[1];
+        int barBottom = barTop + bar.getHeight();
+        View current = bar;
+        for (int level = 0; level < 4; level++) {
+            if (!(current.getParent() instanceof ViewGroup)) break;
+            ViewGroup parent = (ViewGroup) current.getParent();
+            if (isContentRoot(parent)) break;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                if (child == current || child.getVisibility() != View.VISIBLE) continue;
+                if (isAncestorOf(child, bar) || isAncestorOf(bar, child)) continue;
+                if (child.getWidth() < screenWidth * 0.5f) continue;
+                if (child.getHeight() <= 0 || child.getHeight() > dp(300f)) continue;
+                child.getLocationOnScreen(viewLocation);
+                int childTop = viewLocation[1];
+                int childBottom = childTop + child.getHeight();
+                int overlap = Math.min(childBottom, barBottom) - Math.max(childTop, barTop);
+                if (overlap <= bar.getHeight() * 0.5f) continue;
+                if (child.getBackground() != null) child.setBackground(null);
+                if (child instanceof android.widget.ImageView
+                        && ((android.widget.ImageView) child).getDrawable() != null) {
+                    ((android.widget.ImageView) child).setImageDrawable(null);
+                }
+                if (child.getAlpha() != 0f) child.setAlpha(0f);
+            }
+            current = parent;
+            if (current.getHeight() > dp(420f)) break;
+        }
+    }
+
+    private static boolean isContentRoot(View view) {
+        try {
+            if (view.getId() == android.R.id.content) return true;
+            return "android.widget.FrameLayout".equals(view.getClass().getName())
+                    && view.getId() == android.R.id.content;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 一次性审计：把底栏附近所有可见视图摊开写进日志，白底到底是谁画的可以直接看出来。 */
+    private void auditBottomStrip() {
+        View bar = cachedBar;
+        if (bar == null) return;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int[] barLocation = new int[2];
+        int[] viewLocation = new int[2];
+        bar.getLocationOnScreen(barLocation);
+        int barTop = barLocation[1] - Math.round(dp(8f));
+        int barBottom = barLocation[1] + bar.getHeight() + Math.round(dp(8f));
+        List<View> all = new ArrayList<>(256);
+        View decor = decor();
+        if (decor == null) return;
+        walk(decor, all);
+        for (View view : all) {
+            if (view == bar || !view.isShown()) continue;
+            if (view.getWidth() < screenWidth * 0.4f) continue;
+            view.getLocationOnScreen(viewLocation);
+            int top = viewLocation[1];
+            int bottom = top + view.getHeight();
+            if (bottom < barTop || top > barBottom) continue;
+            String id = "?";
+            try {
+                id = view.getResources().getResourceEntryName(view.getId());
+            } catch (Throwable ignored) {
+            }
+            String background = view.getBackground() == null
+                    ? "none" : view.getBackground().getClass().getSimpleName();
+            ModuleLog.i(TAG, "audit " + view.getClass().getName() + " id=" + id
+                    + " [" + viewLocation[0] + "," + top + "," + view.getWidth() + "x" + view.getHeight() + "]"
+                    + " bg=" + background + " alpha=" + view.getAlpha()
+                    + " vis=" + view.getVisibility() + " elev=" + view.getElevation());
         }
     }
 
