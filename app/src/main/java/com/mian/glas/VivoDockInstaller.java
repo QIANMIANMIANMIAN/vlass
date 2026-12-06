@@ -270,6 +270,7 @@ final class VivoDockInstaller {
         /** 保留位图引用，避免被回收（Drawable 侧持有同一对象）。 */
         private final List<Bitmap> iconBitmaps = new ArrayList<>();
         private boolean plateDrawingSuppressed = false;
+        private DockOverlayDrawable overlay;
         private boolean emptyLogged = false;
         private boolean lastIconCountChanged = true;
         private boolean destroyed;
@@ -322,6 +323,7 @@ final class VivoDockInstaller {
             // 这会顺带干掉宿主自己的白色/灰色垫子，不需要 setAlpha(0)。
             originalBackground = plate.getBackground();
             plate.setBackground(glassDrawable);
+            attachOverlay(plate);
             // 注意：这里不能先把 plateDrawingSuppressed 置 true。
             // 1.0.36~1.0.39 一直是这样写的，导致 suppressPlateDrawing() 一进门就 return，
             // 宿主 NinePatchInsideBlurView.onDraw() 的圆角白垫子从来没被清掉，
@@ -370,6 +372,7 @@ final class VivoDockInstaller {
             if (!changed) return;
             lastFilled = flags;
             glassDrawable.setIconFilled(flags);
+            if (overlay != null) overlay.setFilled(flags);
         }
 
         /** 选中态变化不一定有回调，400ms 轻量轮询一次（只读两个布尔）。 */
@@ -642,10 +645,14 @@ final class VivoDockInstaller {
             if (rendered.isEmpty()) return;
             glassDrawable.setIcons(rendered, rects);
             glassDrawable.setSolidIcons(solids);
+            if (overlay != null) {
+                overlay.setCornerRadius(readPlateRadius(plate));
+                overlay.setIcons(rendered, solids, rects);
+                updateFilledState();
+            }
             updateFilledState();
             // 单色效果必须盖掉宿主原来的彩色图标；1.0.40 消失是因为浅色玻璃上画白剪影，
             // 看起来"空了"。1.0.41 起改成深色玻璃 + 白色描边，这里恢复抑制。
-            suppressHostIcons(icons);
             lastIconCount = icons.size();
             ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
                     + " first=" + rects.get(0)[0] + "," + rects.get(0)[1]
@@ -734,6 +741,26 @@ final class VivoDockInstaller {
             }
         }
 
+        /**
+         * 把"深色玻璃 + 单色图标"挂到 plate 的 ViewOverlay 上。
+         *
+         * background 的 Drawable 画在子 View 下面，永远盖不住宿主自己的图标；
+         * ViewOverlay 画在所有子 View 之上，且不在 View 树里，不会触发 Hotseat.T5() 的造型逻辑。
+         */
+        private void attachOverlay(View plate) {
+            try {
+                if (overlay != null) return;
+                overlay = new DockOverlayDrawable();
+                overlay.setBounds(0, 0, plate.getWidth(), plate.getHeight());
+                overlay.setCornerRadius(readPlateRadius(plate));
+                plate.getOverlay().add(overlay);
+                ModuleLog.i(TAG, app.key + ": dock overlay attached "
+                        + plate.getWidth() + "x" + plate.getHeight());
+            } catch (Throwable t) {
+                ModuleLog.w(TAG, app.key + ": dock overlay attach failed: " + t);
+            }
+        }
+
         /** 把宿主图标绘制造空（只清图标，不动文字与交互）。 */
         private void suppressHostIcons(List<View> icons) {
             for (View view : icons) {
@@ -754,6 +781,10 @@ final class VivoDockInstaller {
         private void syncOnLayoutChanged(View plate) {
             if (destroyed || glassDrawable == null || plate == null) return;
             glassDrawable.setCornerRadius(readPlateRadius(plate));
+            if (overlay != null) {
+                overlay.setBounds(0, 0, plate.getWidth(), plate.getHeight());
+                overlay.setCornerRadius(readPlateRadius(plate));
+            }
             refreshIcons(plate);
         }
 
@@ -768,6 +799,14 @@ final class VivoDockInstaller {
             } catch (Throwable ignored) {
             }
             layoutListener = null;
+            try {
+                View plate = plateRef.get();
+                if (plate != null && overlay != null) {
+                    plate.getOverlay().remove(overlay);
+                    overlay = null;
+                }
+            } catch (Throwable ignored) {
+            }
             try {
                 View plate = plateRef.get();
                 if (plate != null && glassDrawable != null && plate.getBackground() == glassDrawable) {
