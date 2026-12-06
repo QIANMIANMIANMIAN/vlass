@@ -318,6 +318,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 System.arraycopy(app.labels, 0, resolvedLabels, 0, resolvedLabels.length);
             }
         }
+        if ("vivo_clock".equals(app.key) && app.labels.length >= resolvedLabels.length) {
+            // 时钟四个页签的 contentDescription 全是"首页"，按它取只会得到四个一样的文字。
+            // 这一栏直接按应用自己的栏目名对齐，顺序与底栏一致。
+            System.arraycopy(app.labels, 0, resolvedLabels, 0, resolvedLabels.length);
+        }
         if (nativePassthrough) {
             String[] blanks = new String[resolvedLabels.length];
             java.util.Arrays.fill(blanks, "");

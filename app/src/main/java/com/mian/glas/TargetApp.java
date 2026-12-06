@@ -295,8 +295,8 @@ public final class TargetApp {
     public static final TargetApp VIVO_CLOCK = new TargetApp(
         "vivo_clock", "com.android.BBKClock", "时钟",
         new String[]{"com.android.BBKClock.Timer"},
-        new String[]{"闹钟", "世界时钟", "秒表", "计时器"}, new int[]{0, 1, 2, 3},
-        new String[]{"闹钟", "世界时钟", "秒表", "计时器"}, new int[]{0, 1, 2, 3}, false
+        new String[]{"闹钟", "世界时钟", "计时器", "秒表"}, new int[]{0, 1, 2, 3},
+        new String[]{"闹钟", "世界时钟", "计时器", "秒表"}, new int[]{0, 1, 2, 3}, false
     );
     public static final TargetApp VIVO_FILE_MANAGER = new TargetApp(
         "vivo_file_manager", "com.android.filemanager", "文件管理",
