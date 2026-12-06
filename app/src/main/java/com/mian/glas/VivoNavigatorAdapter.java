@@ -308,6 +308,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 System.arraycopy(app.labels, 0, resolvedLabels, 0, resolvedLabels.length);
             }
         }
+        if (nativePassthrough) {
+            String[] blanks = new String[resolvedLabels.length];
+            java.util.Arrays.fill(blanks, "");
+            labels = blanks;
+            Bitmap[] empty = new Bitmap[resolvedLabels.length];
+            for (int i = 0; i < empty.length; i++) {
+                empty[i] = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+            icons = empty;
+            cachedIcons = empty.clone();
+            return;
+        }
         labels = resolvedLabels;
         icons = resolvedIcons;
     }
@@ -336,6 +348,14 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private boolean audited;
     private long lastIconSignature = Long.MIN_VALUE;
     private String lastBackdropSource;
+    private boolean nativePassthrough;
+
+    /** 原生底栏被搬进玻璃宿主里：图标、文字、动画全部用系统自己的，模块不再自己画。 */
+    public void setNativePassthrough(boolean enabled) { nativePassthrough = enabled; }
+
+    public boolean isNativePassthrough() { return nativePassthrough; }
+
+    public View hostBar() { return cachedBar; }
     private ViewGroup hierarchyHost;
     private final ViewGroup.OnHierarchyChangeListener hierarchyListener =
             new ViewGroup.OnHierarchyChangeListener() {
@@ -977,11 +997,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (now - lastChromePass < 400L) return;
         lastChromePass = now;
         try {
-            if (bar.getAlpha() != 0f) bar.setAlpha(0f);
-            View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
-            if (parent != null && parent.getHeight() > 0
-                    && parent.getHeight() <= dp(160f)) {
-                if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+            if (!nativePassthrough) {
+                if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+                View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+                if (parent != null && parent.getHeight() > 0
+                        && parent.getHeight() <= dp(160f)) {
+                    if (parent.getAlpha() != 0f) parent.setAlpha(0f);
+                }
             }
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
@@ -1037,7 +1059,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     VivoMaterialSuppressor.suppress(tabHost);
                 }
             }
-            if (bar.getAlpha() != 0f) bar.setAlpha(0f);
+            if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
 
             View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
             if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {

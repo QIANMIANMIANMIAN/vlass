@@ -480,6 +480,33 @@ public final class UniversalGlassInstaller {
 
             state.nav = nav;
             state.container = container;
+
+            // vivo 官方应用：把宿主原生底栏整个搬进玻璃宿主里。
+            // 图标、文字、点按动画、选中态全部是系统自己的，模块只负责玻璃背景，
+            // 不再重绘图标，也就没有"图标被截/变小/变灰/分不清首页收藏"这些问题。
+            if (app.key.startsWith("vivo_") && adapter instanceof VivoNavigatorAdapter) {
+                VivoNavigatorAdapter vivoAdapter = (VivoNavigatorAdapter) adapter;
+                View nativeBar = vivoAdapter.hostBar();
+                if (nativeBar != null && nativeBar.getParent() instanceof ViewGroup) {
+                    ViewGroup barParent = (ViewGroup) nativeBar.getParent();
+                    barParent.removeView(nativeBar);
+                    nativeBar.setBackground(null);
+                    if (nativeBar instanceof ViewGroup) {
+                        ((ViewGroup) nativeBar).setForeground(null);
+                    }
+                    nativeBar.setAlpha(1f);
+                    nativeBar.setElevation(0f);
+                    FrameLayout.LayoutParams barParams =
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                            );
+                    barParams.gravity = Gravity.CENTER;
+                    nav.addView(nativeBar, barParams);
+                    vivoAdapter.setNativePassthrough(true);
+                    XposedBridge.log("[LiquidGlass] native bar embedded for " + app.key);
+                }
+            }
             nav.setOnNavigationStyleChanged(() -> {
                 if (state.nav != nav || state.adapter == null || state.appSettings == null) return;
                 boolean post = state.app.hasPostAction && state.appSettings.showPost;
@@ -4074,7 +4101,17 @@ public final class UniversalGlassInstaller {
             State state = getState(activity);
             if (state == null || state.nav == null) return;
             state.nav.startRealtimeBackdropRefresh();
+            state.nav.rebindBackdropSource();
             state.nav.refreshBackdropSoon();
+            final State thawed = state;
+            state.nav.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (thawed.nav != null) {
+                        thawed.nav.rebindBackdropSource();
+                        thawed.nav.refreshBackdropSoon();
+                    }
+                }
+            }, 320L);
         } catch (Throwable ignored) {
         }
     }

@@ -55,22 +55,22 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/*.apk out/vlass-1.0.20.apk
+          cp app/build/outputs/apk/release/*.apk out/vlass-1.0.21.apk
           ls -l out
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: vlass-apk
-          path: out/vlass-1.0.20.apk
+          path: out/vlass-1.0.21.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.20-build${{ github.run_number }}
+          tag_name: v1.0.21-build${{ github.run_number }}
           name: vlass 1.0.4 (build ${{ github.run_number }})
           body: |
             OriginOS 官方应用 Liquid Glass 底栏（LiquidGlass 渲染内核 1:1，宿主换成 vivo 官方应用）。
-          files: out/vlass-1.0.20.apk
+          files: out/vlass-1.0.21.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
