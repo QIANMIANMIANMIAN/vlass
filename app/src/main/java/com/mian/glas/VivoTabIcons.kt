@@ -241,7 +241,7 @@ internal fun DrawScope.drawVivoTabIcon(
         val knobs = floatArrayOf(-3.2f, 3.0f, -1.4f)
         rows.forEachIndexed { index, y ->
             line(-8.2f, y, 8.2f, y)
-            drawCircle(color, (if (selected) 2.5f else 2.3f) * s, p(knobs[index], y), Fill)
+            drawCircle(color, (if (selected) 2.5f else 2.3f) * s, p(knobs[index], y), style = Fill)
         }
     }
 
@@ -256,8 +256,8 @@ internal fun DrawScope.drawVivoTabIcon(
                 cornerRadius = CornerRadius(1.9f * scale * s, 1.9f * scale * s),
                 style = Fill,
             )
-            drawCircle(color, 2.6f * scale * s, p(-5.6f * scale, 0f), Fill)
-            drawCircle(color, 2.6f * scale * s, p(5.6f * scale, 0f), Fill)
+            drawCircle(color, 2.6f * scale * s, p(-5.6f * scale, 0f), style = Fill)
+            drawCircle(color, 2.6f * scale * s, p(5.6f * scale, 0f), style = Fill)
         }
     }
 
@@ -351,8 +351,8 @@ internal fun DrawScope.drawVivoTabIcon(
                 closed = true, filled = selected,
             )
             if (!selected) {
-                drawCircle(color, 1.5f * s, p(6.2f, -6.4f), Fill)
-                drawCircle(color, 1.1f * s, p(-6.2f, 5.6f), Fill)
+                drawCircle(color, 1.5f * s, p(6.2f, -6.4f), style = Fill)
+                drawCircle(color, 1.1f * s, p(-6.2f, 5.6f), style = Fill)
             }
         }
         "game" -> {
@@ -365,8 +365,8 @@ internal fun DrawScope.drawVivoTabIcon(
                 line(-5.0f, -0.6f, -5.0f, 3.4f, strokeW * 0.95f)
                 line(-7.0f, 1.4f, -3.0f, 1.4f, strokeW * 0.95f)
             }
-            drawCircle(color, 1.5f * s, p(4.6f, 0.2f), Fill)
-            drawCircle(color, 1.5f * s, p(7.0f, 2.6f), Fill)
+            drawCircle(color, 1.5f * s, p(4.6f, 0.2f), style = Fill)
+            drawCircle(color, 1.5f * s, p(7.0f, 2.6f), style = Fill)
         }
         "apps" -> {
             val cells = listOf(
