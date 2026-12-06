@@ -484,6 +484,10 @@ public final class UniversalHookEntry {
             case "vivo_app_store":
                 hookViewClass(lpparam, app,
                         "android.widget.TabWidget", "onAttachedToWindow", "onLayout");
+                // 商店底栏那条白底不是任何 View 的背景，是系统 HoverEffect 给 TabHost/TabView
+                // 注册的悬浮白卡（com.vivo.widget.hover.HoverEffect#addHoverTargets）。
+                // 只清背景永远清不掉它，必须让这次注册不发生。
+                hookAppStoreHover(lpparam);
                 break;
             case "vivo_music":
                 hookActivityClass(lpparam, app,
@@ -513,6 +517,32 @@ public final class UniversalHookEntry {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** 干掉商店底栏的悬浮白卡（系统 HoverEffect 绘制，不在 View 的背景里）。 */
+    private static void hookAppStoreHover(LoadPackageParam lpparam) {
+        try {
+            Class<?> hover = Class.forName("com.vivo.widget.hover.HoverEffect", false, lpparam.classLoader);
+            for (final java.lang.reflect.Method method : hover.getDeclaredMethods()) {
+                if (!"addHoverTargets".equals(method.getName())) continue;
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length < 2) return;
+                            Object parent = param.args[1];
+                            if (parent instanceof View
+                                    && ((View) parent).getId() == android.R.id.tabhost) {
+                                param.setResult(null);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+            XposedBridge.log("[LiquidGlass] appstore hover hook installed");
+        } catch (Throwable t) {
+            XposedBridge.log("[LiquidGlass] appstore hover hook failed: " + t);
         }
     }
 

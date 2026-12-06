@@ -75,6 +75,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_GALLERY_BAR);
                 break;
             case "vivo_clock":
+                // 时钟的底栏在 activity_timer.xml 里就叫 tabLayout（ConstraintLayout 的直系子 View）。
+                // 先按 id 精确拿，避免拿到同名类但不在底部的实例。
+                found = findId("tabLayout");
+                if (found == null) found = findExactClass(VIVO_NAV);
+                break;
             case "vivo_file_manager":
             case "vivo_contacts":
                 found = findExactClass(VIVO_NAV);
