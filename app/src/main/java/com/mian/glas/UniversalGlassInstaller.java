@@ -484,7 +484,7 @@ public final class UniversalGlassInstaller {
             // vivo 官方应用：把宿主原生底栏整个搬进玻璃宿主里。
             // 图标、文字、点按动画、选中态全部是系统自己的，模块只负责玻璃背景，
             // 不再重绘图标，也就没有"图标被截/变小/变灰/分不清首页收藏"这些问题。
-            if (app.key.startsWith("vivo_") && adapter instanceof VivoNavigatorAdapter) {
+            if (false && app.key.startsWith("vivo_") && adapter instanceof VivoNavigatorAdapter) {
                 VivoNavigatorAdapter vivoAdapter = (VivoNavigatorAdapter) adapter;
                 View nativeBar = vivoAdapter.hostBar();
                 if (nativeBar != null && nativeBar.getParent() instanceof ViewGroup) {
