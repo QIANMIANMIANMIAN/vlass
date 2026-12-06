@@ -1350,6 +1350,71 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         }
     }
 
+    /**
+     * 诊断：把底栏附近所有 View 的完整信息打出来，用来定位"白底到底在哪一层"。
+     *
+     * 背景：应用商店的白底查了三轮都没定位到，靠手动 ui-dump 又容易抓错层
+     * （两次都抓到列表项 app_content_layout / cl_icon）。
+     * 这里直接从代码里把底栏周围的结构全打出来，一次就能看清。
+     *
+     * 只在 vivo_app_store 生效，且每个 Activity 只打一次。
+     */
+    private void auditBottomStripComprehensive(View bar) {
+        if (!"vivo_app_store".equals(app.key)) return;
+        if (bar == null) return;
+        if (auditDone) return;
+        auditDone = true;
+        try {
+            View decor = decor();
+            if (decor == null) return;
+            int[] barLoc = new int[2];
+            bar.getLocationOnScreen(barLoc);
+            int barTop = barLoc[1];
+            int barBottom = barTop + bar.getHeight();
+            List<View> all = new ArrayList<>(512);
+            walk(decor, all);
+            int[] loc = new int[2];
+            ModuleLog.i(TAG, "=== AUDIT bottom strip START (bar=" + bar.getClass().getName()
+                    + " " + bar.getWidth() + "x" + bar.getHeight()
+                    + " @" + barLoc[0] + "," + barTop + ") ===");
+            for (View v : all) {
+                if (v.getVisibility() != View.VISIBLE) continue;
+                int w = v.getWidth();
+                int h = v.getHeight();
+                if (w <= 0 || h <= 0) continue;
+                v.getLocationOnScreen(loc);
+                int top = loc[1];
+                int bottom = top + h;
+                // 只关心与底栏带垂直重叠的
+                if (Math.min(bottom, barBottom) - Math.max(top, barTop) <= 0) continue;
+                android.graphics.drawable.Drawable bg = v.getBackground();
+                String bgDesc = "none";
+                if (bg != null) {
+                    bgDesc = bg.getClass().getSimpleName();
+                    try {
+                        // ColorDrawable / GradientDrawable 之类，尽量把颜色也打出来
+                        java.lang.reflect.Method getColor = bg.getClass().getMethod("getColor");
+                        Object c = getColor.invoke(bg);
+                        if (c instanceof Integer) {
+                            bgDesc += "(#" + String.format("%08X", (Integer) c) + ")";
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ModuleLog.i(TAG, "AUDIT " + v.getClass().getSimpleName()
+                        + " id=" + idName(v)
+                        + " bg=" + bgDesc
+                        + " alpha=" + v.getAlpha()
+                        + " elev=" + v.getElevation()
+                        + " " + w + "x" + h + " @" + loc[0] + "," + top);
+            }
+            ModuleLog.i(TAG, "=== AUDIT bottom strip END ===");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean auditDone;
+
     /** 文件管理底栏上方的「已用 xx GB」占据底栏位置，必须一起去掉。 */
     private void hideStorageHint(View bar) {
         View decor = decor();
@@ -1401,6 +1466,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 // 真正显示在底部的是 v_bottom_navigation（VBottomNavigationView）。
                 // 它的白卡片来自宿主自己的 applyBgMode()，必须用专用的清法，见下。
                 clearVivoNavCard();
+                // 一次性的底栏结构审计，用来定位白底层级
+                auditBottomStripComprehensive(bar);
             }
             if ("vivo_clock".equals(app.key)) {
                 // 时钟走专用实现（1.0.32 重写），不再在这里堆补丁。

@@ -8,6 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RuntimeShader
 import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -95,6 +96,35 @@ internal class DockGlassDrawable(
         }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    /** 录制取景帧用的画刷（不设 RenderEffect，效果挂在 RenderNode 上）。 */
+    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    /**
+     * 单色图标层（A 方案：直接在本 Drawable 里画，不新建 View）。
+     *
+     * 每项 = 图标位图 + 相对本 Drawable 的矩形 [left, top, side]。
+     * 由 VivoDockInstaller 从 ItemIcon 的屏幕坐标换算后下发。
+     */
+    private var iconBitmaps: List<Bitmap> = emptyList()
+    private var iconRects: List<IntArray> = emptyList()
+
+    /** 下发图标（位图 + 位置）。空列表表示不画图标层。 */
+    fun setIcons(bitmaps: List<Bitmap>?, rects: List<IntArray>?) {
+        val nextBitmaps = bitmaps?.filter { !it.isRecycled } ?: emptyList()
+        val nextRects = rects ?: emptyList()
+        if (nextBitmaps.size == iconBitmaps.size && nextRects.size == iconRects.size) {
+            var same = true
+            for (i in nextBitmaps.indices) {
+                if (nextBitmaps[i] !== iconBitmaps[i]) { same = false; break }
+            }
+            if (same) return
+        }
+        iconBitmaps = nextBitmaps
+        iconRects = nextRects
+        invalidateSelf()
+    }
+
+    /** 承载 RuntimeShader 效果的 RenderNode（API 31+）。 */
+    private val lensNode: RenderNode by lazy { RenderNode("vlass-dock-lens") }
     private val surfacePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = Rect()
 
@@ -114,11 +144,36 @@ internal class DockGlassDrawable(
             refractionHeightPx > 0f && refractionAmountPx > 0f &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
-            if (drawRefracted(canvas, frame, b)) return
+            if (drawRefracted(canvas, frame, b)) {
+                drawIcons(canvas, b)   // 玻璃之上再画单色图标
+                return
+            }
         }
 
         // ==== 兜底：模糊帧 + 圆角裁剪（没有 shader 也不会白块） ====
         drawFallback(canvas, frame, b)
+        drawIcons(canvas, b)
+    }
+
+    /**
+     * 在玻璃之上画单色图标（A 方案）。
+     *
+     * 图标位图已经是 HyperGlassIconMask 处理好的灰度剪影，
+     * 这里只负责按真实坐标摆放。位置来自宿主 ItemIcon 的屏幕坐标，
+     * 减去本 Drawable 所属 plate 的屏幕坐标 —— 所以与宿主动态一致。
+     */
+    private fun drawIcons(canvas: Canvas, b: Rect) {
+        if (iconBitmaps.isEmpty() || iconRects.size < iconBitmaps.size) return
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        iconBitmaps.forEachIndexed { index, bmp ->
+            val r = iconRects.getOrNull(index) ?: return@forEachIndexed
+            if (r.size < 3 || r[2] <= 0) return@forEachIndexed
+            val left = b.left + r[0]
+            val top = b.top + r[1]
+            val side = r[2]
+            val dst = Rect(left, top, left + side, top + side)
+            runCatching { canvas.drawBitmap(bmp, null, dst, p) }
+        }
     }
 
     /** 简化版液态折射：圆角 SDF + circleMap 剖面 + 色散。 */
@@ -142,17 +197,30 @@ internal class DockGlassDrawable(
                 effect = RenderEffect.createRuntimeShaderEffect(sh, "content")
                 effectKey = key
             }
-            paint.reset()
-            paint.isAntiAlias = true
-            paint.isFilterBitmap = true
-            // 把取景帧缩放到本身 bounds（帧是屏幕一条，需要按宿主位置裁）
-            paint.shader = null
-            paint.setRenderEffect(effect)
-            paint.alpha = 255
+            // ==== 正确用法：RenderEffect 只能挂在 RenderNode 上，Paint 没有这个接口 ====
+            // （1.0.36 我写成 paint.setRenderEffect() 直接编译失败）
+            // 做法与 LiquidVivo GlassLensRenderer 一致：
+            //   1. 把取景帧录进 RenderNode
+            //   2. node.setRenderEffect(shader effect)
+            //   3. canvas.drawRenderNode(node)
+            val iw = b.width()
+            val ih = b.height()
+            if (lensNode.width != iw || lensNode.height != ih) {
+                runCatching { lensNode.setPosition(0, 0, iw, ih) }
+            }
+            val recording = lensNode.beginRecording(iw, ih)
+            try {
+                recording.drawBitmap(frame, null, Rect(0, 0, iw, ih), framePaint)
+            } finally {
+                lensNode.endRecording()
+            }
+            lensNode.setRenderEffect(effect)   // 可空，null 时表示不加效果
             canvas.save()
-            canvas.clipRect(b)
-            canvas.drawBitmap(frame, null, b, paint)
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.drawRenderNode(lensNode)
             canvas.restore()
+            lensNode.setRenderEffect(null)
+
             // 材质底色 + 高光
             drawSurface(canvas, b)
             true

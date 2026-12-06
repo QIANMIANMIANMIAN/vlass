@@ -266,6 +266,8 @@ final class VivoDockInstaller {
         private TargetAppSettings settings;
         private View.OnLayoutChangeListener layoutListener;
         private int lastIconCount = -1;
+        /** 保留位图引用，避免被回收（Drawable 侧持有同一对象）。 */
+        private final List<Bitmap> iconBitmaps = new ArrayList<>();
         private boolean plateDrawingSuppressed = false;
         private boolean emptyLogged = false;
         private boolean lastIconCountChanged = true;
@@ -533,19 +535,39 @@ final class VivoDockInstaller {
 
             Activity activity = activityRef.get();
             if (activity == null) return;
+
+            // ==== A 方案：在 DockGlassDrawable 里画图标，不新建 View ====
+            List<Bitmap> rendered = new ArrayList<>(icons.size());
+            List<int[]> rects = new ArrayList<>(icons.size());
+            int[] plateLoc = new int[2];
+            int[] iconLoc = new int[2];
+            plate.getLocationOnScreen(plateLoc);
             for (View v : icons) {
                 try {
                     Bitmap raw = rasterizeIcon(v);
                     if (raw == null) continue;
                     Bitmap mono = HyperGlassIconMask.apply(raw);
                     raw.recycle();
-                    if (mono != null) mono.recycle();   // 暂时不用位图，仅验证抓取链路
+                    if (mono == null) continue;
+                    v.getLocationOnScreen(iconLoc);
+                    int w = v.getWidth();
+                    int h = v.getHeight();
+                    int side = Math.min(w, (int) (h * 0.70f));
+                    int left = iconLoc[0] - plateLoc[0] + (w - side) / 2;
+                    int top = iconLoc[1] - plateLoc[1];
+                    rendered.add(mono);
+                    rects.add(new int[]{left, top, side});
+                    iconBitmaps.add(mono);
                 } catch (Throwable ignored) {
                 }
             }
+            if (rendered.isEmpty()) return;
+            glassDrawable.setIcons(rendered, rects);
             suppressHostIcons(icons);
             lastIconCount = icons.size();
-            ModuleLog.i(TAG, app.key + ": dock icons found count=" + icons.size());
+            ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
+                    + " first=" + rects.get(0)[0] + "," + rects.get(0)[1]
+                    + " side=" + rects.get(0)[2]);
         }
 
         /** 找承载图标的子树：从 plate 向上找到 Hotseat。 */
