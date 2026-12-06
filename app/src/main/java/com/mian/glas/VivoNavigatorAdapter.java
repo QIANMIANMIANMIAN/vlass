@@ -200,7 +200,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 label = i < app.labels.length ? app.labels[i] : "";
             }
             resolvedLabels[i] = label;
-            Bitmap raster = rasterize(iconOf(item));
+            Bitmap raster = rasterizeIcon(item);
             if (raster == null && cachedIcons != null && i < cachedIcons.length) {
                 raster = cachedIcons[i];
             }
@@ -389,6 +389,60 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return null;
     }
 
+    /** 直接绘制宿主图标 View 当前帧，避免改它自己的 bounds 造成的"只截一帧/被压扁"。 */
+    private Bitmap rasterizeIcon(View item) {
+        ImageView icon = iconViewOf(item);
+        if (icon != null) {
+            Bitmap drawn = drawViewMask(icon);
+            if (drawn != null) return drawn;
+        }
+        return rasterize(icon == null ? null : icon.getDrawable());
+    }
+
+    private Bitmap drawViewMask(View view) {
+        if (view == null || !view.isShown()) return null;
+        int width = view.getWidth();
+        int height = view.getHeight();
+        if (width <= 0 || height <= 0) return null;
+        try {
+            int size = Math.round(28f * activity.getResources().getDisplayMetrics().density);
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            float scale = Math.min((float) size / width, (float) size / height);
+            float dx = (size - width * scale) / 2f;
+            float dy = (size - height * scale) / 2f;
+            canvas.save();
+            canvas.translate(dx, dy);
+            canvas.scale(scale, scale);
+            view.draw(canvas);
+            canvas.restore();
+            Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
+            wash.setColor(Color.WHITE);
+            wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            canvas.drawRect(0, 0, size, size, wash);
+            return bitmap;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static ImageView iconViewOf(View view) {
+        if (view instanceof ImageView) {
+            if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.01f) return null;
+            ImageView image = (ImageView) view;
+            if (image.getDrawable() == null) return null;
+            return image;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                ImageView found = iconViewOf(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private Bitmap rasterize(Drawable drawable) {
         if (drawable == null) return null;
         try {
@@ -435,6 +489,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
             hideStorageHint(bar);
             hideLeftoverByIds(bar);
+            hideBottomScrim(bar);
         } catch (Throwable ignored) {}
     }
 
@@ -456,6 +511,31 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             view.getLocationOnScreen(location);
             if (location[1] < decorHeight * 0.55f) continue;
             if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * 笔记与应用商店的原底栏外面还套着一层白底/分隔容器，只把底栏置透明会留下白块。
+     * 把与底栏同底对齐、宽度铺满、高度较矮的同级容器一起透明掉。
+     */
+    private void hideBottomScrim(View bar) {
+        if (!"vivo_notes".equals(app.key) && !"vivo_app_store".equals(app.key)) return;
+        View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
+        if (!(parent instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) parent;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int[] barLocation = new int[2];
+        int[] childLocation = new int[2];
+        bar.getLocationOnScreen(barLocation);
+        int barTop = barLocation[1];
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child == bar || child.getVisibility() != View.VISIBLE) continue;
+            if (child.getWidth() < screenWidth * 0.6f) continue;
+            if (child.getHeight() <= 0 || child.getHeight() > dp(160f)) continue;
+            child.getLocationOnScreen(childLocation);
+            if (Math.abs(childLocation[1] - barTop) > dp(24f)) continue;
+            if (child.getAlpha() != 0f) child.setAlpha(0f);
         }
     }
 
@@ -517,8 +597,21 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return false;
         // 注意：原底栏是被模块自己移出屏幕/透明的，绝不能拿它的位置或 alpha 判断宿主是否隐藏，
         // 否则每一帧都会判定"宿主已隐藏"，玻璃底栏整体消失。
-        if ("vivo_gallery".equals(app.key) && fullscreenImageVisible()) return false;
+        if ("vivo_gallery".equals(app.key)
+                && (fullscreenImageVisible() || statusBarHidden())) return false;
         return true;
+    }
+
+    private boolean statusBarHidden() {
+        View decor = decor();
+        if (decor == null) return false;
+        try {
+            android.view.WindowInsets insets = decor.getRootWindowInsets();
+            return insets != null
+                    && insets.getInsets(android.view.WindowInsets.Type.statusBars()).top == 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** 相册的大图预览是一个铺满屏幕的图片视图，底栏此时必须让位。 */
