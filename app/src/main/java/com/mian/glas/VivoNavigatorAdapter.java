@@ -6,7 +6,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -79,12 +78,10 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                // 应用商店真正的底栏就是 TabHost 里 id=android:id/tabs 的那个 TabWidget，
-                // 按类名扫会先撞上顶部的栏目条，页签数就永远是 2。
-                found = findId("tabs");
-                if (!(found instanceof android.widget.TabWidget)) {
-                    found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
-                }
+                // id=tabs 在商店里不止一个（首页顶部还有栏目条），必须从 TabHost 自己问：
+                // TabHost.getTabWidget() 返回的就是这个 Activity 的底栏，不会错拿顶部那条。
+                found = tabHostWidget();
+                if (found == null) found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
                 if (found == null) found = lowestOfClass(ANDROID_TAB_WIDGET);
                 break;
             case "vivo_notes":
@@ -192,6 +189,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
         }
         return best;
+    }
+
+    /** 应用商店/Gallery 等用 TabHost 承载底栏，直接问宿主要 tabWidget，最可靠。 */
+    private View tabHostWidget() {
+        View decor = decor();
+        if (decor == null) return null;
+        View host = decor.findViewById(android.R.id.tabhost);
+        if (host instanceof android.widget.TabHost) {
+            android.widget.TabWidget widget = ((android.widget.TabHost) host).getTabWidget();
+            if (widget != null && widget.isAttachedToWindow()) return widget;
+        }
+        return null;
     }
 
     /** 同名控件可能有多个（应用商店顶部栏目条也是 TabWidget），取屏幕上最靠下的那个。 */
@@ -354,7 +363,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (now - lastTickAt < 80L) return;
         lastTickAt = now;
         if ("vivo_gallery".equals(app.key)) {
-            boolean fullscreen = fullscreenImageVisible();
+            boolean fullscreen = coveredByFullscreenSibling() || fullscreenImageVisible();
             if (fullscreen != lastFullscreen) {
                 lastFullscreen = fullscreen;
                 UniversalGlassInstaller.onHostBarVisibilityChanged(activity);
@@ -363,11 +372,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (tabs.isEmpty()) return;
         boolean busy = iconsBusy();
         int selected = detectSelectedIndexLight();
-        if (busy || iconBusyLast || selected != lastIconSelected) {
-            iconBusyLast = busy;
+        // 只在动画停下来之后抓：动画中间帧会把图标抓成"压缩/变形"的样子。
+        if (!busy && (iconBusyLast || selected != lastIconSelected)) {
             lastIconSelected = selected;
             recaptureIcons();
         }
+        iconBusyLast = busy;
     }
 
     private int detectSelectedIndexLight() {
@@ -621,6 +631,18 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return null;
     }
 
+    /** 宿主的图标颜色往往在 ImageView 的 tintList 上，不在 drawable 里，取当前状态色补上。 */
+    private static void applyHostTint(Drawable drawable, ImageView image) {
+        try {
+            android.content.res.ColorStateList tint = image.getImageTintList();
+            if (tint == null) return;
+            int color = tint.getColorForState(image.getDrawableState(), 0);
+            if (color == 0) return;
+            drawable.setColorFilter(color, PorterDuff.Mode.SRC_IN);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 直接绘制宿主图标 View 当前帧，避免改它自己的 bounds 造成的"只截一帧/被压扁"。 */
     private Bitmap rasterizeIcon(View item) {
         ImageView icon = iconViewOf(item);
@@ -628,7 +650,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             Bitmap drawn = drawViewMask(icon);
             if (drawn != null) return drawn;
         }
-        return rasterize(icon == null ? null : icon.getDrawable());
+        if (icon != null) return rasterize(icon.getDrawable(), icon);
+        return rasterize(null, null);
     }
 
     private Bitmap drawViewMask(View view) {
@@ -648,6 +671,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                         ? state.newDrawable(activity.getResources()).mutate() : drawable;
                 copy.clearColorFilter();
                 copy.setAlpha(255);
+                applyHostTint(copy, (ImageView) view);
                 drawFitted(canvas, copy, size);
             } else {
                 float scale = Math.min((float) size / width, (float) size / height);
@@ -657,10 +681,6 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 view.draw(canvas);
                 canvas.restore();
             }
-            Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
-            wash.setColor(Color.WHITE);
-            wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-            canvas.drawRect(0, 0, size, size, wash);
             return bitmap;
         } catch (Throwable ignored) {
             return null;
@@ -709,7 +729,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return null;
     }
 
-    private Bitmap rasterize(Drawable drawable) {
+    private Bitmap rasterize(Drawable drawable, ImageView owner) {
         if (drawable == null) return null;
         try {
             // 直接复用宿主 Drawable 会改掉它自己的 bounds/alpha，宿主下一帧重绘时就把图标画坏了
@@ -725,12 +745,8 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             Canvas canvas = new Canvas(bitmap);
             copy.clearColorFilter();
             copy.setAlpha(255);
+            if (owner != null) applyHostTint(copy, owner);
             drawFitted(canvas, copy, size);
-            // 归一化成纯 alpha 遮罩：颜色交给渲染层 tint，选中时自动变黑，不会再出现灰/黑跳变。
-            Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
-            wash.setColor(Color.WHITE);
-            wash.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
-            canvas.drawRect(0, 0, size, size, wash);
             return bitmap;
         } catch (Throwable ignored) {
             return null;
@@ -933,6 +949,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             @Override public boolean onPreDraw() {
                 View bar = cachedBar;
                 if (bar != null && bar.isAttachedToWindow()) {
+                    if (bar.getAlpha() != 0f) bar.setAlpha(0f);
                     VivoMaterialSuppressor.suppress(bar);
                     View parent = bar.getParent() instanceof View ? (View) bar.getParent() : null;
                     if (parent != null && parent.getHeight() > 0 && parent.getHeight() <= dp(420f)) {
@@ -988,8 +1005,40 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         // 注意：原底栏是被模块自己移出屏幕/透明的，绝不能拿它的位置或 alpha 判断宿主是否隐藏，
         // 否则每一帧都会判定"宿主已隐藏"，玻璃底栏整体消失。
         if ("vivo_gallery".equals(app.key)
-                && (fullscreenImageVisible() || statusBarHidden())) return false;
+                && (coveredByFullscreenSibling() || fullscreenImageVisible() || statusBarHidden())) {
+            return false;
+        }
         return true;
+    }
+
+    /**
+     * 玻璃底栏是挂在 decor 层上的悬浮视图，相册打开大图时图片页会作为同级视图盖在它上面。
+     * 只要在 decor 里位于我们之上、且铺满屏幕的可见兄弟节点存在，就说明底栏已被盖住，必须让位。
+     * 这比按类名找 GLView 可靠：不依赖具体版本的内核类名。
+     */
+    private boolean coveredByFullscreenSibling() {
+        View decor = decor();
+        View nav = boundNav;
+        if (decor == null || nav == null) return false;
+        View current = nav;
+        View top = null;
+        while (current != null && current != decor) {
+            top = current;
+            current = current.getParent() instanceof View ? (View) current.getParent() : null;
+        }
+        if (top == null || !(top.getParent() instanceof ViewGroup)) return false;
+        ViewGroup root = (ViewGroup) top.getParent();
+        int index = root.indexOfChild(top);
+        if (index < 0) return false;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
+        for (int i = index + 1; i < root.getChildCount(); i++) {
+            View sibling = root.getChildAt(i);
+            if (sibling == null || !sibling.isShown()) continue;
+            if (sibling.getWidth() >= screenWidth * 0.9f
+                    && sibling.getHeight() >= screenHeight * 0.75f) return true;
+        }
+        return false;
     }
 
     private boolean statusBarHidden() {

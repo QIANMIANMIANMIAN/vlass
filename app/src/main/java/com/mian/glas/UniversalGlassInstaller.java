@@ -401,7 +401,9 @@ public final class UniversalGlassInstaller {
             nav.setCoolapkLegacyPreservePhysicalCoordinates(
                     adapter.preservePhysicalBackdropCoordinates()
             );
-            nav.setIconMode(LiquidTabPortAdapter.supports(app) ? 4 : LiquidTabNavigationRules.supports(app) ? 3 : 2);
+            nav.setIconMode(app.key.startsWith("vivo_") ? 4
+                    : LiquidTabPortAdapter.supports(app) ? 4
+                    : LiquidTabNavigationRules.supports(app) ? 3 : 2);
             // Apply the host-specific appearance before publishing a host-specific label count.
             // GlassSettings.defaults() has showPostButton=true; without this ordering a 3-tab host
             // such as TIM can compose one transient 3+post frame during reattach/small-window
