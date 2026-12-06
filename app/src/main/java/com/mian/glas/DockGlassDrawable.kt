@@ -147,7 +147,7 @@ internal class DockGlassDrawable(
             paint.isFilterBitmap = true
             // 把取景帧缩放到本身 bounds（帧是屏幕一条，需要按宿主位置裁）
             paint.shader = null
-            paint.renderEffect = effect
+            paint.setRenderEffect(effect)
             paint.alpha = 255
             canvas.save()
             canvas.clipRect(b)
