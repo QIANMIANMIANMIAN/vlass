@@ -429,11 +429,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             return;
         }
         boolean animating = iconsBusy();
-        long signature = iconSignature();
-        if (!animating && signature == lastIconSignature && icons != null && icons.length == tabs.size()) {
+        long iconHash = iconSignature();
+        if (!animating && iconHash == lastIconSignature && icons != null && icons.length == tabs.size()) {
             return; // 静止且没变化：不做任何位图工作
         }
-        lastIconSignature = signature;
+        lastIconSignature = iconHash;
         recaptureIcons();
     }
 
@@ -1090,7 +1090,7 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         int x = center[0] + bar.getWidth() / 2;
         int y = center[1] + bar.getHeight() / 2;
         StringBuilder chain = new StringBuilder();
-        View hit = topmostAt(decor, x, y);
+        View hit = decor instanceof ViewGroup ? topmostAt((ViewGroup) decor, x, y) : null;
         while (hit != null) {
             if (chain.length() > 0) chain.append(" <- ");
             chain.append(hit.getClass().getSimpleName());
