@@ -352,7 +352,7 @@ final class VivoDockInstaller {
             boolean dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             int base = dark ? 0xFF202124 : 0xFFF2F2F2;
             // 0.4 alpha，与 FloatingBottomBar 的 containerColor 一致
-            glassDrawable.setSurfaceColor((base and 0x00FFFFFF) | (0x66 << 24));
+            glassDrawable.setSurfaceColor((base & 0x00FFFFFF) | (0x66 << 24));
         }
 
         /** 读宿主 NinePatchInsideBlurView.getRadius()。 */
@@ -663,7 +663,7 @@ final class VivoDockInstaller {
             layoutListener = null;
             try {
                 View plate = plateRef.get();
-                if (plate != null && glassDrawable != null && plate.getBackground() === glassDrawable) {
+                if (plate != null && glassDrawable != null && plate.getBackground() == glassDrawable) {
                     // 恢复宿主原本的垫子背景（用户关掉模块后不该留一块空白）
                     plate.setBackground(originalBackground);
                 }
