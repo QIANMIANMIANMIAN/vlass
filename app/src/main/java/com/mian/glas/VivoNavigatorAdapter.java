@@ -242,6 +242,11 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         return cachedBar;
     }
 
+    /** 当前是否已经有可用的底栏 + 页签解析结果（用于决定要不要重装）。 */
+    boolean isBound() {
+        return cachedBar != null && cachedBar.isAttachedToWindow() && !tabs.isEmpty();
+    }
+
     private void refresh() {
         View decorView = decor();
         if (decorView != null) attachHierarchyListener(decorView);
@@ -290,6 +295,13 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 label = i < app.labels.length ? app.labels[i] : "";
             }
             resolvedLabels[i] = label;
+            // 矢量图标集已经覆盖的页签不再抓位图：Compose 侧会直接用 VivoTabIcons 画。
+            // 这一步很关键——适配器每次心跳都会重建（缓存归零），如果还走 rasterizeIcon，
+            // 就是每 6 秒给每个页签重新分配一批位图并重新 publish，肉眼可见地闪一下。
+            if (VivoTabIconSet.handles(app.key, label)) {
+                resolvedIcons[i] = null;
+                continue;
+            }
             Bitmap cached = cachedIcons != null && i < cachedIcons.length ? cachedIcons[i] : null;
             Bitmap raster = cached;
             if (raster == null) {
@@ -423,6 +435,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         if (tabs.isEmpty()) return;
         Bitmap[] next = new Bitmap[tabs.size()];
         for (int i = 0; i < tabs.size(); i++) {
+            String label = labels != null && i < labels.length ? labels[i] : null;
+            if (VivoTabIconSet.handles(app.key, label)) {
+                // 矢量图标：完全不需要位图，也别让"抓不到就整批不发布"拖累其它页签。
+                next[i] = null;
+                continue;
+            }
             Bitmap bitmap = rasterizeIcon(tabs.get(i));
             if (bitmap == null && icons != null && i < icons.length) bitmap = icons[i];
             if (bitmap == null) return; // 不发布残缺帧
@@ -1102,6 +1120,12 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 // 时钟在底栏位置额外叠了一层 NavigationBarFakeView（毛玻璃/灰底替身），
                 // 只清 tabLayout 的背景不够，这一层不透明度必须清掉。
                 killNamedPlate("navigation_fake_view");
+                // 时钟的底栏和别的宿主不一样：activity_timer.xml 里 tabLayout 是
+                // fill_parent 宽、并且是 ConstraintLayout 的直系子节点，整条横贯屏幕。
+                // 玻璃药丸只有 4*76dp 宽，所以左右两侧会漏出宿主自己的行背景/分割线，
+                // 看起来就像"时钟的底栏和别的应用不是同一个东西"。
+                // 这里按整条底栏带做一次全宽清理，把这条行彻底变成透明。
+                clearFullWidthBottomBand(bar);
             }
             if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
 
@@ -1158,6 +1182,51 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
             }
             current = parent;
             if (current.getHeight() > dp(420f)) break;
+        }
+    }
+
+    /**
+     * 把"底栏所在那一整条水平带"里的宿主装饰全部清掉（背景、前景、图片、分割线、elevation）。
+     *
+     * 为什么需要单独一个方法：玻璃药丸是居中的固定宽度，而有些宿主的原生底栏是
+     * fill_parent 全宽（时钟的 tabLayout、商店的 tab_container）。只把底栏自己置透明，
+     * 药丸左右两侧依旧会露出宿主的行背景，视觉上就成了"底栏没对齐/有两种底"。
+     *
+     * 判定非常克制：只看与底栏垂直重叠、横向铺满半屏以上、高度不超过 160dp 的兄弟/祖先，
+     * 不会碰页面内容。
+     */
+    private void clearFullWidthBottomBand(View bar) {
+        if (bar == null) return;
+        View decor = decor();
+        if (decor == null) return;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int[] barLocation = new int[2];
+        bar.getLocationOnScreen(barLocation);
+        int barTop = barLocation[1];
+        int barBottom = barTop + Math.max(1, bar.getHeight());
+        List<View> all = new ArrayList<>(256);
+        walk(decor, all);
+        int[] viewLocation = new int[2];
+        for (View view : all) {
+            if (view == bar || view == decor) continue;
+            if (view.getVisibility() != View.VISIBLE) continue;
+            if (view.getWidth() < screenWidth * 0.9f) continue;
+            if (view.getHeight() <= 0 || view.getHeight() > dp(160f)) continue;
+            if (isContentRoot(view)) continue;
+            view.getLocationOnScreen(viewLocation);
+            int top = viewLocation[1];
+            int bottom = top + view.getHeight();
+            int overlap = Math.min(bottom, barBottom) - Math.max(top, barTop);
+            if (overlap <= 0) continue;
+            if (view.getBackground() != null) view.setBackground(null);
+            if (view instanceof android.widget.ImageView) {
+                ((android.widget.ImageView) view).setImageDrawable(null);
+            }
+            if (view instanceof ViewGroup && ((ViewGroup) view).getForeground() != null) {
+                ((ViewGroup) view).setForeground(null);
+            }
+            if (view.getElevation() != 0f) view.setElevation(0f);
+            VivoMaterialSuppressor.suppress(view);
         }
     }
 

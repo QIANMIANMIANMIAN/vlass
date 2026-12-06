@@ -158,6 +158,8 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
     private val navigationModelGenerationState = mutableIntStateOf(0)
     private val settingsState = mutableStateOf(GlassSettings.defaults())
     private val iconModeState = mutableIntStateOf(0)
+    // 当前注入宿主的 key（vivo_gallery / vivo_clock / …），NavIcon 用它挑图标主题。
+    private val hostAppKeyState = mutableStateOf("")
     private var hostNavigationAdapter: HostNavigationAdapter? = null
     private var portBackdrop: PortBackdrop? = null
     private val portBackdropReadyState = mutableStateOf(false)
@@ -366,6 +368,7 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
                      traditionalChinese = bottomBarTraditionalChineseState.value,
                      settings = currentSettings,
                     iconMode = iconModeState.intValue,
+                    hostAppKey = hostAppKeyState.value,
                     centerActionIndex = centerActionIndexState.intValue,
                     nativeCenterActionExpected = nativeCenterActionExpectedState.value,
                     separateCirclePlus = separateCirclePlusState.value,
@@ -967,6 +970,13 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
 
     fun setNavigationIconBitmaps(bitmaps: Array<out Bitmap?>?) {
         val next = bitmaps?.toList() ?: emptyList()
+        // 全 null 的批次直接忽略：vivo 宿主改用矢量图标集后每个页签都不需要位图，
+        // 旧逻辑会因为"逐位 identity 不同"每次都重建 State 列表 + invalidate，白白制造闪动。
+        if (next.all { it == null }) {
+            if (navigationIconBitmapSources.isEmpty()) return
+            // 保留原有位图（宿主自己画不了时才用），但不要因为一批 null 就清空。
+            return
+        }
         if (navigationIconBitmapSources.size == next.size
             && navigationIconBitmapSources.indices.all {
                 navigationIconBitmapSources[it] === next[it]
@@ -1700,6 +1710,12 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
         iconModeState.intValue = mode.coerceIn(0, 4)
     }
 
+    /** 告知玻璃视图当前宿主，用于选择 OriginOS 官方应用的专用图标集。 */
+    fun setHostAppKey(key: String?) {
+        val next = key ?: ""
+        if (hostAppKeyState.value != next) hostAppKeyState.value = next
+    }
+
     /**
      * Move only the glass indicator. This method never sends a click back to CoolAPK,
      * so it is safe to call from host callbacks, resume hooks and theme recreation.
@@ -1931,7 +1947,10 @@ class MiuixGlassNavView(context: Context) : GlassHostLayout(context), LifecycleO
     /** Recreate both the host capture source and Miuix backdrop objects after QQ page replacement. */
     fun rebindBackdropSource(activity: Activity? = hostActivity ?: ActivityFinder.from(context)) {
         if (!bitmapCaptureAllowed()) return
-        capturedBackdropState.value = null
+        // 不要在这里把最后一帧丢掉（旧代码是 capturedBackdropState.value = null）。
+        // rebind 发生在"回前台 / 宿主换了内容视图"这种时刻，丢掉旧帧就意味着新帧到达前
+        // 玻璃没有任何纹理可采样，用户看到的就是一块白/灰的空档。
+        // 保留旧帧，让新帧到了自然替换（与 1.0.24 的"切后台保留最后一帧"同一原则）。
         backdropGenerationState.intValue = backdropGenerationState.intValue + 1
         backdropRebind(activity)
         postOnAnimation { refreshBackdropFrame() }
@@ -2281,6 +2300,7 @@ private fun ReferenceGlassBottomBarHost(
     traditionalChinese: Boolean,
     settings: GlassSettings,
     iconMode: Int,
+    hostAppKey: String,
     centerActionIndex: Int,
     nativeCenterActionExpected: Boolean,
     separateCirclePlus: Boolean,
@@ -2321,6 +2341,8 @@ private fun ReferenceGlassBottomBarHost(
                 NavIcon(
                     index = index, label = safeLabels[index], color = color,
                     nativeIcon = navigationIcons.getOrNull(index), iconMode = iconMode,
+                    hostAppKey = hostAppKey,
+                    selected = index == selectedIndex,
                     modifier = modifier,
                 )
             },
@@ -2338,7 +2360,20 @@ private fun ReferenceGlassBottomBarHost(
     // Real pixels and liquid rendering are intentionally independent. Compass 26.57 keeps
     // capture completely idle on its ordinary Compass/Level pages, but still feeds the lens a
     // synthetic dark texture so press magnification, refraction, dispersion and highlight remain.
-    val liquidBackdropEnabled = portBackdropReady || capturedBackdrop != null || syntheticLiquidBackdrop || pressOnlyTransparentBackdrop
+    // 是否已经拿到真实/合成取景像素（只用于"要不要画那片取景纹理"）。
+    @Suppress("UNUSED_VARIABLE")
+    val hasBackdropPixels = portBackdropReady || capturedBackdrop != null ||
+        syntheticLiquidBackdrop || pressOnlyTransparentBackdrop
+    // 玻璃材质本身永远启用。
+    //
+    // 旧逻辑把 isBlurEnabled 绑在 "有没有像素" 上：一旦取景帧丢失（挂后台久了、宿主重建内容视图、
+    // rebind 把 capturedBackdrop 置空），isBlurEnabled 变 false → FloatingBottomBar 的 containerColor
+    // 走到 `else -> surfaceContainer` 这个**完全不透明**的分支 → 整条底栏变成一块纯白板。
+    // 这正是"长时间挂后台后 tab 变纯白"的机制来源。
+    //
+    // 现在材质常开：没有像素时它退化成磨砂亚克力（surfaceContainer 0.4 透明度），
+    // 有像素时照常折射，视觉上不会出现白块，也不会因为丢帧而整条跳变。
+    val liquidBackdropEnabled = true
     val showPostButton = settings.showPostButton
     val showCenterActionTab = !showPostButton &&
         safeLabels.size == 5 && centerActionIndex in safeLabels.indices
@@ -2532,6 +2567,8 @@ private fun ReferenceGlassBottomBarHost(
                                 nativeIcon = navigationIcons.getOrNull(logicalIndex),
                                 settings = settings,
                                 iconMode = iconMode,
+                                hostAppKey = hostAppKey,
+                                selected = logicalIndex == selectedIndex,
                                 onClick = { if (logicalIndex >= 0) onSelect(logicalIndex) },
                             )
                         }
@@ -2612,6 +2649,8 @@ private fun ReferenceGlassBottomBarHost(
                                     nativeIcon = navigationIcons.getOrNull(logicalIndex),
                                     settings = settings,
                                     iconMode = iconMode,
+                                    hostAppKey = hostAppKey,
+                                    selected = logicalIndex == selectedIndex,
                                     onClick = { onSelect(logicalIndex) },
                                 )
                             }
@@ -2631,6 +2670,7 @@ private fun ReferenceGlassBottomBarHost(
                                 } else if (navigationIcons.getOrNull(index) != null) {
                                     NavIcon(index = index, label = label, color = postButtonColors.content,
                                         nativeIcon = navigationIcons.getOrNull(index), iconMode = iconMode,
+                                        hostAppKey = hostAppKey, selected = true,
                                         modifier = Modifier.size((34f * settings.iconScale).dp))
                                 } else {
                                     AiButtonIcon(
@@ -2649,6 +2689,8 @@ private fun ReferenceGlassBottomBarHost(
                                 nativeIcon = navigationIcons.getOrNull(index),
                                 settings = settings,
                                 iconMode = iconMode,
+                                hostAppKey = hostAppKey,
+                                selected = index == selectedIndex,
                                 onClick = { onSelect(index) },
                             )
                         }
@@ -2662,6 +2704,8 @@ private fun ReferenceGlassBottomBarHost(
                             nativeIcon = navigationIcons.getOrNull(index),
                             settings = settings,
                             iconMode = iconMode,
+                            hostAppKey = hostAppKey,
+                            selected = index == selectedIndex,
                             onClick = { onSelect(index) },
                         )
                     }
@@ -2723,6 +2767,8 @@ private fun androidx.compose.foundation.layout.RowScope.NavigationBarContent(
     nativeIcon: ImageBitmap?,
     settings: GlassSettings,
     iconMode: Int,
+    hostAppKey: String,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     val displayLabel = BottomBarLanguage.display(label, traditionalChinese)
@@ -2744,6 +2790,8 @@ private fun androidx.compose.foundation.layout.RowScope.NavigationBarContent(
                 color = color,
                 nativeIcon = nativeIcon,
                 iconMode = iconMode,
+                hostAppKey = hostAppKey,
+                selected = selected,
                 modifier = Modifier.size((baseIconSize * settings.iconScale).dp)
             )
             if (!settings.iconOnly) {
@@ -2914,8 +2962,20 @@ private fun NavIcon(
     color: Color,
     nativeIcon: ImageBitmap?,
     iconMode: Int,
+    hostAppKey: String = "",
+    selected: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    // OriginOS 官方应用（相册/时钟/文件管理/联系人/应用商店/笔记）改用统一网格的矢量图标集：
+    // 之前是抓宿主页签像素再二值化成黑块，选中/未选中外接框不同 → 忽大忽小、形状糊成一坨。
+    // 这里直接用同一套 24dp 网格路径绘制，选中态换实心版本，光学尺寸天然一致。
+    //
+    // 优先级：vivo 专用图标集 > 宿主原生位图 > Ported/内置兜底。
+    // （vivo 专用集覆盖不到的 label 会返回 false，自然落回下面的宿主位图。）
+    if (vivoTabIconHandles(hostAppKey, label)) {
+        Canvas(modifier = modifier) { drawVivoTabIcon(hostAppKey, label, color, selected) }
+        return
+    }
     if (nativeIcon != null) {
         Image(
             bitmap = nativeIcon,

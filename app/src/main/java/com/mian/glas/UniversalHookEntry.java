@@ -520,30 +520,144 @@ public final class UniversalHookEntry {
         }
     }
 
-    /** 干掉商店底栏的悬浮白卡（系统 HoverEffect 绘制，不在 View 的背景里）。 */
+    /**
+     * 干掉商店底栏的悬浮白卡。
+     *
+     * 那张白卡不是任何 View 的 background，而是系统给 "悬浮目标" 注册的一层卡片，
+     * 由 framework 在 View 之上单独绘制，所以 clearBackground / setAlpha / setVisibility
+     * 全部无效，只能在注册这一步拦掉。
+     *
+     * 1.0.28 及之前只拦 `parent.getId() == android.R.id.tabhost` 一种情况，漏了两种：
+     *   a) 新版商店的底栏是 v_bottom_navigation（VBottomNavigationView），parent 不是 TabHost；
+     *   b) 悬浮目标注册的 args 顺序/父子关系随版本变化，按 id 判断命中率低。
+     * 这里改成"按几何 + 类型"判定：只要注册对象挂在屏幕底部那条底栏带里，一律不注册。
+     */
     private static void hookAppStoreHover(LoadPackageParam lpparam) {
+        int hooked = 0;
         try {
-            Class<?> hover = Class.forName("com.vivo.widget.hover.HoverEffect", false, lpparam.classLoader);
-            for (final java.lang.reflect.Method method : hover.getDeclaredMethods()) {
-                if (!"addHoverTargets".equals(method.getName())) continue;
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            if (param.args == null || param.args.length < 2) return;
-                            Object parent = param.args[1];
-                            if (parent instanceof View
-                                    && ((View) parent).getId() == android.R.id.tabhost) {
-                                param.setResult(null);
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
+            // 不再只认 com.vivo.widget.hover.HoverEffect 一个类名：不同 ROM 把它放在不同包下，
+            // 甚至被并入 widget 模块。按"类名含 hover + 方法名含 hoverTarget"扫一遍更稳。
+            java.util.List<Class<?>> candidates = new java.util.ArrayList<>();
+            try {
+                Class<?> exact = Class.forName(
+                        "com.vivo.widget.hover.HoverEffect", false, lpparam.classLoader);
+                candidates.add(exact);
+            } catch (Throwable ignored) {
             }
-            XposedBridge.log("[LiquidGlass] appstore hover hook installed");
+            for (String extra : new String[]{
+                    "com.vivo.widget.hover.HoverTarget",
+                    "com.vivo.widget.hover.HoverController",
+                    "com.vivo.widget.hover.HoverEffectManager",
+            }) {
+                try {
+                    candidates.add(Class.forName(extra, false, lpparam.classLoader));
+                } catch (Throwable ignored) {
+                }
+            }
+            for (final Class<?> hover : candidates) {
+                for (final java.lang.reflect.Method method : hover.getDeclaredMethods()) {
+                    String name = method.getName();
+                    if (!name.contains("HoverTarget") && !name.contains("hoverTarget")) continue;
+                    try {
+                        XposedBridge.hookMethod(method, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (!shouldBlockHoverRegistration(param.args, lpparam)) return;
+                                    // 注册类接口成功时返回 void / true，屏蔽时按返回类型给默认值。
+                                    Class<?> type = method.getReturnType();
+                                    if (type == boolean.class) param.setResult(Boolean.FALSE);
+                                    else if (type == void.class) param.setResult(null);
+                                    else param.setResult(null);
+                                    HOVER_BLOCKED.incrementAndGet();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                        hooked++;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            XposedBridge.log("[LiquidGlass] appstore hover hook installed, methods=" + hooked
+                    + " classes=" + candidates.size());
+            if (hooked == 0) {
+                XposedBridge.log("[LiquidGlass] appstore hover hook found no target methods;"
+                        + " 悬浮白卡需由几何清板兜底");
+            }
         } catch (Throwable t) {
             XposedBridge.log("[LiquidGlass] appstore hover hook failed: " + t);
         }
+    }
+
+    /** 被拦掉的悬浮卡注册次数，导出日志时能直接看到机制是否真的命中。 */
+    static final java.util.concurrent.atomic.AtomicInteger HOVER_BLOCKED =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * 判断这一次悬浮注册是不是底栏位置的。
+     *
+     * 只看两种证据，避免误伤页面内容里的正常悬浮效果：
+     *   1) 目标 View 就是宿主底栏容器（TabHost / TabWidget / VBottomNavigationView）或它的子孙；
+     *   2) 目标 View 的屏幕位置落在窗口底部 22% 的带状区域里。
+     */
+    private static boolean shouldBlockHoverRegistration(Object[] args, LoadPackageParam lpparam) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (arg instanceof View) {
+                View view = (View) arg;
+                if (isHostBottomBarView(view)) return true;
+                if (isInBottomBarBand(view)) return true;
+            } else if (arg instanceof java.util.Collection) {
+                for (Object item : (java.util.Collection<?>) arg) {
+                    if (item instanceof View) {
+                        View view = (View) item;
+                        if (isHostBottomBarView(view)) return true;
+                        if (isInBottomBarBand(view)) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isHostBottomBarView(View view) {
+        if (view == null) return false;
+        if (view.getId() == android.R.id.tabhost) return true;
+        for (Class<?> type = view.getClass(); type != null; type = type.getSuperclass()) {
+            String name = type.getName();
+            if ("android.widget.TabWidget".equals(name)) return true;
+            if ("android.widget.TabHost".equals(name)) return true;
+            if (name.endsWith("VBottomNavigationView")) return true;
+            if (name.endsWith("VBottomNavigationShadow")) return true;
+            if (name.endsWith("CustomNavigationView")) return true;
+            if (name.endsWith("GalleryBottomBar")) return true;
+            if (name.endsWith("NavigationBarFakeView")) return true;
+        }
+        // 向上再看两层父容器，覆盖"卡片注册在底栏的包裹层"这种写法。
+        android.view.ViewParent parent = view.getParent();
+        for (int level = 0; level < 2 && parent instanceof View; level++) {
+            View parentView = (View) parent;
+            if (parentView.getId() == android.R.id.tabhost) return true;
+            parent = parentView.getParent();
+        }
+        return false;
+    }
+
+    /** 目标是否落在窗口底部那条底栏带里（默认取窗口高度的下 22%）。 */
+    private static boolean isInBottomBarBand(View view) {
+        if (view == null || !view.isAttachedToWindow()) return false;
+        View root = view.getRootView();
+        if (root == null || root.getHeight() <= 0) return false;
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        int rootTop = 0;
+        int[] rootLocation = new int[2];
+        root.getLocationOnScreen(rootLocation);
+        rootTop = rootLocation[1];
+        int bandTop = rootTop + (int) (root.getHeight() * 0.78f);
+        // 只认底栏带里"比较扁"的容器，避免把整页内容误判成底栏。
+        boolean flatEnough = view.getHeight() <= root.getHeight() * 0.30f;
+        return flatEnough && location[1] >= bandTop;
     }
 
     private static void installLiquidTabHostHooks(LoadPackageParam lpparam, TargetApp app) {
@@ -2495,6 +2609,11 @@ public final class UniversalHookEntry {
             // JD swaps destination Fragments and can rebuild remote/Lottie navigation assets on
             // its own main-thread jobs. Follow that short commit window without broad View hooks.
             installLater(activity, app, 0L, 64L, 160L, 320L, 620L);
+        } else if (app.key.startsWith("vivo_")) {
+            // vivo 官方应用的底栏字段极密（时钟的 VBottomNavigationView 每次布局都会回调），
+            // 而且这些回调不代表结构变化。这里只安排"一次延后确认"，
+            // 具体走重同步还是真重建由 resyncIfMounted 判定，避免高频重装的闪动。
+            installLater(activity, app, 0L, 220L);
         } else {
             installLater(activity, app, 0L, 64L, 220L);
         }
@@ -2525,17 +2644,46 @@ public final class UniversalHookEntry {
     private static final java.util.WeakHashMap<Activity, Long> LAST_INSTALL_AT =
             new java.util.WeakHashMap<>();
 
+    /**
+     * 每宿主上一次真正"有意义"的安装时间。用于区分两类 installLater：
+     *  - 结构性安装（Activity 生命周期、宿主底栏首次挂载、设置变更）：必须重建；
+     *  - 心跳式重试（宿主每次 onLayout 都回调一次）：只需要重新同步可见性/选中态。
+     *
+     * vivo 六个宿主的底栏 onLayout 回调极密（时钟的 VBottomNavigationView 每几毫秒一次），
+     * 1.0.27 的 500ms 闸门只是把重建频率从"每帧"降到"每 0.5 秒"，但**还是重建**：
+     * 每次 install() 都会新建 adapter、重新抓图标位图、重新 applySettings，
+     * 表现就是用户看到的"tab 一直在闪"、"图标忽明忽暗"。
+     * 这里把心跳式重试降级为"只同步状态、不重建视图"，结构没变就彻底不动 UI。
+     */
+    private static final long VIVO_IDLE_RESYNC_MS = 1500L;
+
     private static void installLater(Activity activity, TargetApp app, long... delays) {
         if (!matches(activity, app) || activity.getWindow() == null) return;
         View decor = activity.getWindow().getDecorView();
         if (decor == null) return;
-        // 宿主的 onLayout 会在每次布局回调里反复触发安装（时钟的 VBottomNavigationView 尤其频繁），
-        // 不设闸门就会每几毫秒新建一次适配器和玻璃视图，表现成底栏不停重建、卡顿。
+        boolean vivo = app != null && app.key.startsWith("vivo_");
+        long now = SystemClock.uptimeMillis();
         synchronized (LAST_INSTALL_AT) {
             Long last = LAST_INSTALL_AT.get(activity);
-            long now = SystemClock.uptimeMillis();
-            if (last != null && now - last < 500L) return;
+            if (last != null && now - last < 500L) {
+                // 500ms 内的重复回调：vivo 宿主直接降级成一次轻量重同步。
+                if (vivo) UniversalGlassInstaller.resyncHostState(activity);
+                return;
+            }
             LAST_INSTALL_AT.put(activity, now);
+        }
+        if (vivo) {
+            // vivo 官方应用的底栏结构在 Activity 生命周期内是稳定的：只要玻璃视图还在、
+            // 宿主底栏引用还是同一个，就不需要重建，只补一次状态同步，避免高频重装引起的闪动。
+            for (long delay : delays) {
+                decor.postDelayed(() -> {
+                    if (UniversalGlassInstaller.resyncIfMounted(activity, app, VIVO_IDLE_RESYNC_MS)) {
+                        return;
+                    }
+                    UniversalGlassInstaller.install(activity, app);
+                }, delay);
+            }
+            return;
         }
         for (long delay : delays) {
             decor.postDelayed(() -> UniversalGlassInstaller.install(activity, app), delay);

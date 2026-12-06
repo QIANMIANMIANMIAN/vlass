@@ -404,6 +404,8 @@ public final class UniversalGlassInstaller {
             nav.setIconMode(app.key.startsWith("vivo_") ? 4
                     : LiquidTabPortAdapter.supports(app) ? 4
                     : LiquidTabNavigationRules.supports(app) ? 3 : 2);
+            // vivo 宿主用自绘矢量图标集，需要知道当前是哪个应用才能选对图标。
+            nav.setHostAppKey(app.key);
             // Apply the host-specific appearance before publishing a host-specific label count.
             // GlassSettings.defaults() has showPostButton=true; without this ordering a 3-tab host
             // such as TIM can compose one transient 3+post frame during reattach/small-window
@@ -1139,6 +1141,7 @@ public final class UniversalGlassInstaller {
         state.nav.setCoolapkLegacyPreservePhysicalCoordinates(
                 state.adapter.preservePhysicalBackdropCoordinates()
         );
+        state.nav.setHostAppKey(state.app.key);
         applyNavigationIcons(state.nav, state.adapter);
         if (state.adapter instanceof VivoNavigatorAdapter) {
             ((VivoNavigatorAdapter) state.adapter).bindNav(state.nav);
@@ -4113,6 +4116,63 @@ public final class UniversalGlassInstaller {
                 }
             }, 320L);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 轻量重同步：不重建适配器、不重建玻璃视图、不重抓图标，只把"该显示/该隐藏"和选中态对齐。
+     *
+     * 用于宿主高频 onLayout 回调（vivo 的 VBottomNavigationView 每几毫秒一次）触发的 install 请求。
+     * 旧路径每次都走完整 install()：新建 adapter → 重新 rasterizeIcon（每个页签一次位图分配）
+     * → applySettings 让 Compose 重新 requestLayout，表现就是 tab 持续闪动、图标忽明忽暗。
+     */
+    public static void resyncHostState(Activity activity) {
+        if (activity == null) return;
+        try {
+            State state = getState(activity);
+            if (state == null || state.nav == null || state.adapter == null) return;
+            if (!state.nav.isAttachedToWindow()) return;
+            syncVisibilityAndSelection(state);
+            ensureNavOnTop(state);
+            ensureNavVisible(state);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 已经装好了就只做状态同步，返回 true 表示"这次 install 请求可以跳过"。
+     *
+     * 判定条件刻意保守：任何一个条件不满足就返回 false，让调用方走完整 install()，
+     * 保证宿主换底栏、玻璃被摘掉、取样源失效这些真正需要重建的场景不会被误跳过。
+     */
+    public static boolean resyncIfMounted(Activity activity, TargetApp app, long maxIdleMs) {
+        if (activity == null || app == null) return false;
+        try {
+            State state = getState(activity);
+            if (state == null || state.nav == null || state.adapter == null) return false;
+            if (state.app != app) return false;
+            if (!state.nav.isAttachedToWindow()) return false;
+            if (state.nav.getVisibility() != View.VISIBLE && state.adapter.isNavigationVisible()) {
+                // 该显示却没显示：交给完整 install 修复，不要在这里假装成功。
+                return false;
+            }
+            // 宿主底栏引用必须还活着；底栏被宿主换掉时（商店在 TabWidget 和
+            // v_bottom_navigation 之间切换）必须重建，否则玻璃会贴到一条已经不显示的栏上。
+            View nativeBar = null;
+            if (state.adapter instanceof VivoNavigatorAdapter) {
+                VivoNavigatorAdapter vivo = (VivoNavigatorAdapter) state.adapter;
+                nativeBar = vivo.hostBar();
+                // 底栏存在但页签还没解析出来（时钟启动早期）→ 交给完整 install 重试。
+                if (!vivo.isBound()) return false;
+            }
+            if (nativeBar != null && !nativeBar.isAttachedToWindow()) return false;
+            if (state.primaryRoot != null && !state.primaryRoot.isAttachedToWindow()) return false;
+            syncVisibilityAndSelection(state);
+            ensureNavOnTop(state);
+            ensureNavVisible(state);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
