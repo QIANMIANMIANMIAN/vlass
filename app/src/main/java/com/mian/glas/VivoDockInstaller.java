@@ -379,7 +379,7 @@ final class VivoDockInstaller {
             if (destroyed || glass == null || plate == null) return;
             View iconHost = findIconHost(plate);
             if (iconHost == null) return;
-            java.util.List<android.widget.ImageView> icons = new ArrayList<>();
+            java.util.List<View> icons = new ArrayList<>();
             collectIconViews(iconHost, icons);
             if (icons.isEmpty()) return;
             if (icons.size() == lastIconCount && !lastIconCountChanged) return;
@@ -388,13 +388,21 @@ final class VivoDockInstaller {
             if (activity == null) return;
             int tint = resolveIconTint(activity);
             java.util.List<android.graphics.Bitmap> rendered = new ArrayList<>(icons.size());
-            for (android.widget.ImageView iv : icons) {
-                android.graphics.Bitmap bmp = MonochromeIconInk.render(
-                        iv, activity.getResources(), tint);
+            for (View iv : icons) {
+                // 先把宿主图标原样画成位图，再套用 HyperGlass 的 clear_content 单色算法
+                android.graphics.Bitmap raw = rasterizeIcon(iv);
+                if (raw == null) continue;
+                android.graphics.Bitmap bmp = HyperGlassIconMask.apply(raw, tint);
+                raw.recycle();
                 if (bmp != null) rendered.add(bmp);
             }
             if (rendered.isEmpty()) return;
             glass.setDockIcons(rendered, tint);
+            // ==== 关键：必须把宿主自己的图标压掉，否则会和我们的单色层叠成"双层图标" ====
+            // ItemIcon 是 TextView，图标走 compoundDrawables[1]，
+            // 所以只要把这个 compound drawable 置空，宿主就不再画图标，
+            // 而 TextView 的文字（应用名）和点击/长按/拖拽全部保留 —— 交互不受影响。
+            suppressHostIcons(icons);
             lastIconCount = icons.size();
             lastIconCountChanged = false;
             ModuleLog.i(TAG, app.key + ": dock icons inked count=" + rendered.size()
@@ -410,15 +418,32 @@ final class VivoDockInstaller {
             return cell != null ? cell : parent;
         }
 
-        /** 收集图标 ImageView，跳过不可见/无 drawable 的。 */
-        private void collectIconViews(View root, List<android.widget.ImageView> out) {
+        /**
+         * 收集 Dock 里的图标 View。
+         *
+         * ============ 真机结论（MT 反编译 com.bbk.launcher2 16.0.0.811）============
+         * Dock 图标不是 ImageView，而是：
+         *     com.bbk.launcher2.launcherIcon.ui.icon.ItemIcon
+         *         .class public abstract ... -> .super Landroid/widget/TextView;
+         * 它的 onDraw() 里明确写着：
+         *     Drawable[] r6 = getCompoundDrawables();
+         *     setDrawableDarkMode(getCompoundDrawables()[1]);
+         *     r1.setColorFilter(...);  super.onDraw(r14);
+         * 也就是说：**图标是 TextView 的 compound drawable[1]（TOP），由 TextView 自己画**。
+         *
+         * 之前我按 ImageView 找，在 vivo 桌面上一个都抓不到 —— 这就是为什么图标层是空的。
+         * 现在改成：任意 TextView，只要 compoundDrawables[1] 不为空就算一个图标。
+         */
+        private void collectIconViews(View root, List<View> out) {
             if (root == null) return;
-            if (root instanceof android.widget.ImageView) {
-                android.widget.ImageView iv = (android.widget.ImageView) root;
-                if (iv.getVisibility() == View.VISIBLE
-                        && iv.getDrawable() != null
-                        && iv.getWidth() > 0 && iv.getHeight() > 0) {
-                    out.add(iv);
+            if (root instanceof android.widget.TextView) {
+                android.widget.TextView tv = (android.widget.TextView) root;
+                if (tv.getVisibility() == View.VISIBLE
+                        && tv.getWidth() > 0 && tv.getHeight() > 0) {
+                    android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
+                    if (cd != null && cd.length > 1 && cd[1] != null) {
+                        out.add(tv);
+                    }
                 }
                 return;
             }
@@ -426,6 +451,86 @@ final class VivoDockInstaller {
                 ViewGroup g = (ViewGroup) root;
                 for (int i = 0; i < g.getChildCount(); i++) collectIconViews(g.getChildAt(i), out);
             }
+        }
+
+        /**
+         * 把宿主的图标 drawable 原样画成正方形位图。
+         *
+         * 尺寸取 2 的幂附近以保证 HyperGlassIconMask 的 w*w 缓冲判断通过；
+         * 用 128px（>=24 且 <=512）。
+         */
+        private android.graphics.Bitmap rasterizeIcon(View view) {
+            try {
+                android.graphics.drawable.Drawable d = iconDrawableOf(view);
+                if (d == null) return null;
+                int size = 128;
+                android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                        size, size, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+                canvas.drawColor(android.graphics.Color.TRANSPARENT);
+                // 保持长宽比居中
+                int iw = d.getIntrinsicWidth();
+                int ih = d.getIntrinsicHeight();
+                if (iw <= 0 || ih <= 0) { iw = size; ih = size; }
+                float scale = Math.min((float) size / iw, (float) size / ih);
+                int dw = Math.max(1, Math.round(iw * scale));
+                int dh = Math.max(1, Math.round(ih * scale));
+                int left = (size - dw) / 2;
+                int top = (size - dh) / 2;
+                d.setBounds(left, top, left + dw, top + dh);
+                d.draw(canvas);
+                return bmp;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        /**
+         * 把宿主的图标绘制造空（只清图标，不动文字与交互）。
+         *
+         * 只对 TextView 的 compoundDrawables[1]（TOP）生效；
+         * 若该 View 是 ImageView 则把 drawable 置空。
+         * 不做任何会破坏测量的事（不改 bounds / 不改 visibility）。
+         */
+        private void suppressHostIcons(List<View> icons) {
+            for (View view : icons) {
+                try {
+                    if (view instanceof android.widget.TextView) {
+                        android.widget.TextView tv = (android.widget.TextView) view;
+                        android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
+                        if (cd == null || cd.length < 4) continue;
+                        if (cd[1] == null) continue;
+                        tv.setCompoundDrawablesWithIntrinsicBounds(cd[0], null, cd[2], cd[3]);
+                    } else if (view instanceof android.widget.ImageView) {
+                        android.widget.ImageView iv = (android.widget.ImageView) view;
+                        if (iv.getDrawable() != null) iv.setImageDrawable(null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        /**
+         * 取图标的 drawable。
+         *
+         * 优先 compoundDrawables[1]（ItemIcon 的图标在 TOP 位），
+         * 其次 ImageView.getDrawable()，最后退回第一个非空 compound drawable。
+         */
+        private android.graphics.drawable.Drawable iconDrawableOf(View view) {
+            if (view instanceof android.widget.TextView) {
+                android.widget.TextView tv = (android.widget.TextView) view;
+                android.graphics.drawable.Drawable[] cd = tv.getCompoundDrawables();
+                if (cd != null && cd.length > 1 && cd[1] != null) return cd[1];
+                if (cd != null) {
+                    for (android.graphics.drawable.Drawable d : cd) {
+                        if (d != null) return d;
+                    }
+                }
+            }
+            if (view instanceof android.widget.ImageView) {
+                return ((android.widget.ImageView) view).getDrawable();
+            }
+            return null;
         }
 
         /** 深色壁纸配白色剪影，浅色壁纸配黑色剪影。 */
