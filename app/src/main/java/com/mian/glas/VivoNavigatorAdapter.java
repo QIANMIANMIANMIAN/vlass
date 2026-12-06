@@ -80,9 +80,14 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                 found = findExactClass(VIVO_NAV);
                 break;
             case "vivo_app_store":
-                // id=tabs 在商店里不止一个（首页顶部还有栏目条），必须从 TabHost 自己问：
-                // TabHost.getTabWidget() 返回的就是这个 Activity 的底栏，不会错拿顶部那条。
-                found = tabHostWidget();
+                // 新版商店的底栏是 home_page_root_view 里的 v_bottom_navigation（VBottomNavigationView，
+                // vIsCardStyle=true 的白色卡片）；TabWidget/tab_container 是旧版那条，常常是隐藏的。
+                // 先找真正可见的那条，避免玻璃贴到一条不显示的栏上、白卡留在原地。
+                found = findId("v_bottom_navigation");
+                if (found != null && (found.getVisibility() != View.VISIBLE || found.getWidth() == 0)) {
+                    found = null;
+                }
+                if (found == null) found = tabHostWidget();
                 if (found == null) found = barFromTabItems("com.bbk.appstore.ui.tab.TabView");
                 if (found == null) found = lowestOfClass(ANDROID_TAB_WIDGET);
                 break;
@@ -1014,6 +1019,28 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
         } catch (Throwable ignored) {}
     }
 
+    /** 按宿主资源名找到并清掉「占着底栏位置的那层底板」。 */
+    private void killNamedPlate(String idName) {
+        View decor = decor();
+        if (decor == null) return;
+        try {
+            int id = activity.getResources().getIdentifier(idName, "id", app.packageName);
+            if (id == 0) return;
+            View view = decor.findViewById(id);
+            if (view == null) return;
+            if (view.getBackground() != null) view.setBackground(null);
+            if (view instanceof android.widget.ImageView) {
+                ((android.widget.ImageView) view).setImageDrawable(null);
+            }
+            if (view instanceof ViewGroup) {
+                ((ViewGroup) view).setForeground(null);
+            }
+            if (view.getAlpha() != 0f) view.setAlpha(0f);
+            VivoMaterialSuppressor.suppress(view);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 文件管理底栏上方的「已用 xx GB」占据底栏位置，必须一起去掉。 */
     private void hideStorageHint(View bar) {
         View decor = decor();
@@ -1058,6 +1085,16 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
                     if (tabHost.getBackground() != null) tabHost.setBackground(null);
                     VivoMaterialSuppressor.suppress(tabHost);
                 }
+                // 新版商店的白色底板：tab_container（旧版底栏容器）+ bottom_bg（渐变背景图）
+                // + v_bottom_navigation 自己那张白卡（vIsCardStyle）。
+                killNamedPlate("tab_container");
+                killNamedPlate("bottom_bg");
+                killNamedPlate("tab_container_line");
+            }
+            if ("vivo_clock".equals(app.key)) {
+                // 时钟在底栏位置额外叠了一层 NavigationBarFakeView（毛玻璃/灰底替身），
+                // 只清 tabLayout 的背景不够，这一层不透明度必须清掉。
+                killNamedPlate("navigation_fake_view");
             }
             if (!nativePassthrough && bar.getAlpha() != 0f) bar.setAlpha(0f);
 
@@ -1294,7 +1331,10 @@ final class VivoNavigatorAdapter extends UniversalHostAdapter {
     private String[] chromeIds() {
         switch (app.key) {
             case "vivo_app_store":
-                return new String[]{"tabhost", "bottom_bg", "tab_container_line"};
+                return new String[]{"tabhost", "bottom_bg", "tab_container_line", "tab_container",
+                        "v_bottom_navigation"};
+            case "vivo_clock":
+                return new String[]{"navigation_fake_view"};
             case "vivo_notes":
                 return new String[]{"nav_container", "navigation"};
             case "vivo_file_manager":
